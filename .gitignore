@@ -11,10 +11,9 @@ Quellen/
 __pycache__/
 *.pyc
 
-# OMR-Werkzeuge: Audiveris-App (162 MB) und Build-Artefakte sind lokal,
-# die Helper-Quelle gehört aber zum Projekt
+# OMR-Werkzeuge: Audiveris-App (162 MB) und Build-Artefakte sind lokal.
+# Die Helper-Quelle liegt inzwischen unter Quellen/Werkzeuge/ (siehe dort).
 tools/*
-!tools/OmrHelper.java
-!tools/start-omr-helper.sh
 !tools/start-omr-helper.bat
-!tools/README.md
+# Boomwhacker-Referenzkarten und Demo-Notensatz (SVG-Generatoren)
+!tools/make-boomwhacker-*.mjs

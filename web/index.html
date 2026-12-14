@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Notations-Dolmetscher</title>
-  <link rel="stylesheet" href="css/style.css?v=42">
+  <link rel="stylesheet" href="css/style.css?v=49">
 </head>
 <body>
   <main>
@@ -27,7 +27,7 @@
             <div class="hint formats">
               <p class="formats-title">Unterstützt:</p>
               <p>mid, mscz, mscx, musicxml, mxl, abc, ly, ily</p>
-              <p>png, jpg, pdf (nur mit OMR)</p>
+              <p>Nur mit OMR: png, jpg, pdf</p>
             </div>
             <input type="file" id="file" hidden
                    accept=".mid,.midi,.mscz,.mscx,.musicxml,.mxl,.xml,.abc,.abh,.ly,.ily,.png,.jpg,.jpeg,.gif,.webp,.pdf">
@@ -48,6 +48,8 @@
             </label>
             <span id="paperHint" class="hint"></span>
           </section>
+
+
 
           <section id="convertControls">
             <button id="convertBtn" type="button">Stimmen, Kanäle &amp; Takte …</button>
@@ -97,15 +99,40 @@
             <button id="printBtn" type="button">💾 Exportieren</button>
             <button id="notationBtn" type="button" hidden
                     title="Notationstext bearbeiten (ABC/MusicXML/LilyPond)">✎ Notation</button>
-            <label>Ziel:
-              <select id="exportTarget">
-                <option value="veeh">Veeh-Harfe (PDF)</option>
-                <option value="abc">ABC-Notation</option>
-                <option value="musicxml">MusicXML</option>
-                <option value="midi">MIDI-Datei</option>
-                <option value="lilypond">LilyPond-Text</option>
-              </select>
+            <label class="zielWrap">Ziel:
+              <!-- Eigenes Widget statt nativer Select-Liste: diese öffnet
+                   bei wenig Platz unter dem Knopf nach oben (native Listen
+                   ragen dann aus dem Fenster). Der natives <select> bleibt
+                   Quelle der Wahrheit (.value/.change) und ist nur ausgeblendet. -->
+              <span class="zielWidget">
+                <select id="exportTarget" class="zielNative">
+                  <option value="veeh">Veeh-Harfe (PDF)</option>
+                  <!-- Notations-Ziele (Phase 3): dieselbe Melodie als Notensatz –
+                       „Standard" schwarzweiß, „Boomwhacker" in Röhren-Farben;
+                       aus jeder Quelle (ABC, MIDI, MuseScore, MusicXML, OMR).
+                       Die dunkle Seite (Beamer/digitale Tafel) gibt es für
+                       beide Notensätze. -->
+                  <option value="standard">Standard-Notensystem</option>
+                  <option value="boomwhacker">Boomwhacker – farbiges Notensystem</option>
+                  <option value="abc">ABC-Notation</option>
+                  <option value="musicxml">MusicXML</option>
+                  <option value="midi">MIDI-Datei</option>
+                  <option value="lilypond">LilyPond-Text</option>
+                </select>
+                <button type="button" id="exportTargetBtn" class="zielBtn"
+                        aria-haspopup="listbox" aria-expanded="false">
+                  <span id="exportTargetLabel">Veeh-Harfe (PDF)</span>
+                  <span class="zielCaret" aria-hidden="true">▾</span>
+                </button>
+                <div id="exportTargetPop" class="zielPop" role="listbox" hidden></div>
+              </span>
             </label>
+            <label id="notaDarkWrap" hidden>
+              <input type="checkbox" id="notaDark">
+              Dunkle Seite (Beamer/digitale Tafel)</label>
+            <label id="nota2stimmigWrap" hidden>
+              <input type="checkbox" id="nota2stimmig">
+              Beide Stimmen in einem Notensystem</label>
           </section>
         </section>
       </div>
@@ -115,7 +142,7 @@
              Karten-Spalte beginnt bündig an der oberen Seite -->
         <div class="page-title">
           <h1>Notations-Dolmetscher</h1>
-          <p class="tagline">Datei hochladen → analysieren → Veeh-Blatt</p>
+          <p class="tagline">Datei hochladen → analysieren → Vorschau → Anpassung → Ausgabe</p>
         </div>
         <section id="preview" aria-label="Notenblatt-Vorschau"></section>
         <!-- Statusmeldungen (Ergebnis/Busy) UNTER der Vorschau: eingeblendete
@@ -312,6 +339,6 @@
 
   <!-- PDF-Export-Bibliothek (einzige Vendor-Datei, keine weiteren Abhängigkeiten) -->
   <script src="js/vendor/jspdf.umd.min.js"></script>
-  <script type="module" src="js/app.js?v=81"></script>
+  <script type="module" src="js/app.js?v=97"></script>
 </body>
 </html>

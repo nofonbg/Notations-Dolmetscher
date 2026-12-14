@@ -23,7 +23,16 @@ SOFTWARE.
 ---
 
 Hinweis zu Fremdkomponenten (siehe auch web/README.md):
-- jsPDF (web/js/vendor/): MIT-Lizenz, Copyright (c) 2011-2019 James Hall e.a.
+- Bravura (web/fonts/): SIL Open Font License 1.1; der vollständige
+  Lizenztext liegt unter web/fonts/OFL.txt. Die Schrift wird unverändert
+  eingebettet (WOFF2) und nur zur Auszeichnung von Noten verwendet.
+- jsPDF (web/js/vendor/): MIT-Lizenz; Copyright (c) 2010-2021 James Hall,
+  yWorks GmbH, Lukas Holländer, Aras Abbasi, Aaron Spike, Willow Systems
+  Corporation u. a. (wie im Kopf der vendored Datei jspdf.umd.min.js).
 - Audiveris (OMR-Engine, AGPL-3.0) und poppler (GPL-2.0-or-later) sind
   ausschließlich externe, nicht weitergegebene Programme; sie sind nicht
   Bestandteil dieser Software.
+- „Veeh-Harfe®" ist eine eingetragene Marke von Hermann Veeh GmbH & Co. KG;
+  die Nutzung in dieser Software erfolgt beschreibend (Kompatibilität).
+- „Boomwhackers®" ist eine eingetragene Marke von Rhythm Band Instruments,
+  LLC; Nutzung beschreibend, Farbcodierung selbst gesampelt.

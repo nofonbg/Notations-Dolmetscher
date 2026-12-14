@@ -17,6 +17,9 @@ import { readMusicXml, musicXmlToMelody, parseMusicXmlInfo, distributeBars, page
 // Versatz (Merge aus demselben OMR-/MusicXML-Ergebnis, Phase 1).
 import { mergeVoices, onsetSignature, matchPagesByGrid, matchDocPages, cutEventsAt } from './merge.js?v=66';
 import { abcToMelody, clefDisplayName } from './abc.js?v=50';
+// Boomwhacker-Ziel (Phase 3): farbiges Notensystem aus der Melodie
+import { renderBoomwhackerNotensatz, taktAusZeitart } from './boomwhacker-notensatz.js?v=13';
+import { veehNameToMidi, boomwhackerSchreibung } from './boomwhacker.js?v=3';
 import { lilypondToMelody } from './lilypond.js';
 import { analyzePixels } from './omr.js';
 import { createPlayer } from './player.js';
@@ -104,6 +107,16 @@ const state = {
   info: null,
   warnings: [],
   kind: '', // erkannten Dateityp merken (für Versatz-Rekonvertierung)
+  // Ziel-Notation (Wahl im „Ziel:"-Dropdown): 'veeh' = Schwarzweiß-Veeh-Blatt
+  // mit Saitenraster; 'standard' = schwarzweißer Normal-Notensatz;
+  // 'boomwhacker' = farbiges 5-liniiges Notensystem in Röhren-Farben.
+  // notaDark = dunkle Seite (Beamer/digitale Tafel) – für beide Notensätze.
+  notation: 'veeh',
+  notaDark: false,
+  // nota2stimmig = beide Stimmen in EINEM Notensystem (Stimme 1 Schaft
+  // aufwärts, Stimme 2 abwärts) statt je Stimmen-Block – nur sinnvoll
+  // (und sichtbar) wenn das Ergebnis zweistimmig ist.
+  nota2stimmig: false,
   pageCount: 1, // Entscheidung des Nutzers: 1 = alles auf einer (gequetschten) Seite
   // Blatt-Bearbeitung: frei platzierte Overlays (Textblöcke/Linien) in
   // Seiten-Koordinaten – [{ id, kind: 'text'|'line', page, x, y, lines } |
@@ -180,6 +193,21 @@ function syncPaperUI() {
     ? `${p.name}: ${Math.round((p.strings - 1) * p.printStringMm)} mm Saitenraum `
       + '⇒ nur DIN A3 möglich'
     : '';
+}
+
+/** Ziel-Notation: die dunkle Seite (Beamer/digitale Tafel) gibt es nur
+ *  beim Boomwhacker-Ziel (dort leuchten die Röhrenfarben auf Schwarz);
+ *  beim Veeh-Blatt und beim Schwarzweiß-Notensatz ist sie ausgeblendet.
+ *  Die Seitenteilung gehört zum Veeh-Blatt und entfällt für die beiden
+ *  Notensätze (ein Blatt, Systemumbruch intern). */
+function syncNotenbildUI() {
+  $('#notaDarkWrap').hidden = state.notation !== 'boomwhacker';
+  // „Beide Stimmen in einem System": nur für die Notensätze und nur wenn
+  // das Ergebnis tatsächlich zweistimmig ist.
+  $('#nota2stimmigWrap').hidden = !(
+    (state.notation === 'boomwhacker' || state.notation === 'standard')
+    && state.info && state.info.twoVoices);
+  $('#pageControls').hidden = state.notation !== 'veeh';
 }
 
 /** Lokalen OMR-Helfer anfragen. Ergebnis: {up, pages};
@@ -1108,7 +1136,8 @@ function setPreview(html) {
   if (noteTip) noteTip.hidden = true; // Hover-Info zum alten Blatt verwerfen
 }
 
-// „Hänschen klein" als MIDI (base64; erzeugt mit test/make-demo-midi.mjs
+// „Hänschen klein" als MIDI (base64; erzeugt mit
+// Quellen/Testdaten/make-demo-midi.mjs
 // aus HAENSCHEN_KLEIN in veeh.js, Tonlagen Standard 25: g = MIDI 55,
 // Kanal 1). Beim Start automatisch geladen, damit alle Optionen (Takte,
 // Kanal, Oberstimme, Versatz, Wiedergabe/Export) sofort aktiv sind.
@@ -1119,13 +1148,24 @@ const HAENSCHEN_MIDI_B64 =
 let demoPending = false;
 
 /** Beispiel laden: Hänschen klein als echte MIDI-Quelle (alle Optionen aktiv). */
-function loadDemo() {
+async function loadDemo() {
   const bytes = Uint8Array.from(atob(HAENSCHEN_MIDI_B64), (c) => c.charCodeAt(0));
-  // 8 Takte × 4/4 = 32 Schläge: Hänschen (31 Noten-Schläge) passt vollständig
-  // hinein; das Konvertierungsende hält die letzte Note auf 2 Schläge.
+  // Hänschen klein ist 2/4 (HAENSCHEN_KLEIN in veeh.js: 16 Takte; die Melodie
+  // läuft in 2-Schlag-Einheiten ♪♪♩). Der MIDI-Ausschnitt „8 Takte“ zählt mit
+  // beatsPerBar=4 (8 × 4 = 32 Schläge) – die Notensatz-Taktart kommt danach
+  // aus den Demo-Metadaten (2/4 → 16 Notentakte).
   $('#bars').value = '8';
   demoPending = true;
-  return loadFile(new File([bytes], 'Hänschen klein.mid', { type: 'audio/midi' }));
+  const result = await loadFile(
+    new File([bytes], 'Hänschen klein.mid', { type: 'audio/midi' }));
+  // MIDI trägt keine Taktart-Information: dem Demoblatt 2/4 aufsetzen, damit
+  // Notensatz und Taktstriche zur Stücksprache passen (sonst 4/4-Default und
+  // Taktstriche mitten in der Phrase).
+  if (state.kind === 'midi' && state.fileName === 'Hänschen klein.mid' && state.info) {
+    state.info = { ...state.info, meters: ['2/4'] };
+    render();
+  }
+  return result;
 }
 
 function setInfo(text, isError = false) {
@@ -1244,6 +1284,142 @@ function showBusyPreview(fileName) {
  * Bildschirm-Vorschau und PDF-Export (WYSIWYG: der Export ist exakt das,
  * was die App zeigt; Seitenzahl = Nutzer-Wahl im UI).
  */
+/**
+ * Boomwhacker-Ziel (Phase 3): die Melodie als farbiges 5-liniiges
+ * Notensystem (renderBoomwhackerNotensatz). Die Melodie-Events tragen
+ * Veeh-Namen → MIDI über veehNameToMidi; Akkord-Fortsetzungen (beats 0)
+ * entfallen (ein Notensystem ist eindimmig), Pausen werden zu
+ * Pausenzeichen. Taktart: erstes Meter der Quelle ('4/4'), sonst Default
+ * 4/4 (Quelle ohne Taktart-Angabe, z. B. MIDI) – Taktstriche
+ * und Anzeige folgen beide dem Default. Ein Blatt mit Systemumbruch (systemBreite) – die Seitenhöhe
+ * folgt dem Inhalt (PDF: eigene Seitengröße, siehe saveSheetPdf).
+ *
+ * Zweistimmig (Merge: Zeit-Modus mit voice 0|1): jede Stimme wird als
+ * eigener beschrifteter System-Block gerendert ('1. Stimme'/'2. Stimme') –
+ * Lücken der Zeitachse werden mit Pausen aufgefüllt, damit die Taktstriche
+ * der Stimme am richtigen Ort stehen.
+ */
+function boomwhackerVoiceNoten(events) {
+  const out = [];
+  let cursor = 0;
+  for (const m of events) {
+    if (m.t != null) {
+      // Zeit-Modus: Lücke bis zum Onset als Pause auffüllen
+      if (m.t > cursor + 1e-9) out.push({ pause: true, schlage: m.t - cursor });
+      cursor = Math.max(cursor, m.t + (m.beats > 0 ? m.beats : 0));
+    } else {
+      cursor += m.beats;
+    }
+    if (m.note === 'PAUSE') { out.push({ pause: true, schlage: m.beats }); continue; }
+    if (!(m.beats > 0)) continue; // Akkord: nur der Anfangsträger zählt
+    const midi = veehNameToMidi(m.note);
+    if (midi == null) continue;
+    out.push({ midi, schlage: m.beats });
+  }
+  return out;
+}
+
+/**
+ * Zweistimmiger Notensatz in EINEM System: die Onsets beider Stimmen
+ * werden vereinigt. Gleichzeitig angerissene Töne teilen sich ein Item
+ * (`zweite` = Ton der zweiten Stimme, gleicher x-Platz, Schaft je Stimme
+ * entgegengesetzt); steht nur eine Stimme am Onset, bleibt das Item
+ * einzeln (Stimme 2 mit `stimme2` = Schaft abwärts). Pausen/Akkord-
+ * Fortsetzungen entfallen – Stille ist zwischen den Items liegen.
+ */
+function boomwhackerZweiStimmenNoten(melody) {
+  const voices = [[], []];
+  for (const m of melody) {
+    if (m.t == null || !(m.beats > 0)) continue; // Akkord: nur der Anfangsträger
+    if (m.note === 'PAUSE') continue;            // Außerhalb des Umfangs
+    const midi = veehNameToMidi(m.note);
+    if (midi == null) continue;
+    voices[m.voice === 1 ? 1 : 0].push({ t: m.t, schlage: m.beats, midi });
+  }
+  const [a, b] = voices;
+  const out = [];
+  let ia = 0, ib = 0;
+  while (ia < a.length || ib < b.length) {
+    const ta = ia < a.length ? a[ia].t : Infinity;
+    const tb = ib < b.length ? b[ib].t : Infinity;
+    const t = Math.min(ta, tb);
+    const n1 = ta === t ? a[ia++] : null;
+    const n2 = tb === t ? b[ib++] : null;
+    if (n1 && n2) {
+      out.push({ midi: n1.midi, schlage: n1.schlage,
+        zweite: { midi: n2.midi, schlage: n2.schlage } });
+    } else if (n1) {
+      out.push({ midi: n1.midi, schlage: n1.schlage });
+    } else {
+      out.push({ midi: n2.midi, schlage: n2.schlage, stimme2: true });
+    }
+  }
+  return out;
+}
+
+function buildBoomwhackerSvgs(title) {
+  // Zwei Stimmen im Ergebnis (Merge-Zeit-Modus): je Stimme ein System-Block
+  // – oder (Option „Beide Stimmen in einem System") beide Stimmen in einem
+  // Notensystem. Fehlt eine Seite, läuft das Blatt als einfaches (gemischtes)
+  // System.
+  let stimmen = null;
+  let noten;
+  const v1 = state.melody.filter((m) => m.voice !== 1);
+  const v2 = state.melody.filter((m) => m.voice === 1);
+  if (state.info && state.info.twoVoices && v1.length && v2.length) {
+    if (state.nota2stimmig) {
+      noten = boomwhackerZweiStimmenNoten(state.melody);
+    } else {
+      stimmen = [
+        { label: '1. Stimme', noten: boomwhackerVoiceNoten(v1) },
+        { label: '2. Stimme', noten: boomwhackerVoiceNoten(v2) },
+      ];
+      noten = [];
+    }
+  } else {
+    noten = boomwhackerVoiceNoten(state.melody);
+  }
+  const meter = (state.info && state.info.meters && state.info.meters[0]) || null;
+  let takt = 4;
+  let zeitart = '4/4';
+  if (meter && /^\d+\/\d+$/.test(String(meter))) {
+    // Schläge/Takt in Viertel-Einheiten (Renderer zählt `schlage`):
+    // 6/8 = drei Viertel, nicht sechs Achtel – sonst Taktstriche nur
+    // alle zwei Takte (vgl. taktAusZeitart).
+    takt = taktAusZeitart(String(meter), takt);
+    zeitart = String(meter);
+  }
+  const svg = renderBoomwhackerNotensatz({
+    titel: title,
+    untertitel: state.notation === 'standard'
+      ? 'Notensatz – Schwarzweiß'
+      : state.notaDark
+        ? 'Boomwhacker-Notensatz – dunkle Seite (Beamer/digitale Tafel)'
+        : 'Boomwhacker-Notensatz – Noten in Röhren-Farben',
+    noten,
+    stimmen,
+    palette: 'chromatisch',
+    // Vorzeichen-Schreibweise aus den Notennamen ableiten: überwiegen
+    // Bezeichnungen ('es', 'b') wie im C-Moll, wird in Bezeichnungen
+    // gesetzt – sonst kollabieren Thirden (Es–C) zu Sekund-Komplexen.
+    accidental: boomwhackerSchreibung(state.melody),
+    // Vorzeichen als Tonart hinter dem Schlüssel; Abweichungen einzeln
+    // an den Noten (kein Vorzeichen-Druck auf tonartgerechte Töne).
+    vorzeichenImSchluessel: true,
+    // Notennamen unter dem System: nur beim farbigen Ziel – das
+    // schwarzweiße Blatt arbeitet mit Schlüssel + Tonart.
+    notennamen: state.notation !== 'standard',
+    takt,
+    zeitart,
+    systemBreite: 950,
+    balken: true,
+    // dunkle Seite nur beim Boomwhacker-Ziel (bei Schwarzweiß kein Bedarf)
+    dunkel: state.notation === 'boomwhacker' && state.notaDark,
+    schwarzweiss: state.notation === 'standard',
+  });
+  return { svgs: [svg], pages: 1, compressed: false, maxPages: 1, minPages: 1, title };
+}
+
 function buildPageSvgs() {
   const profile = currentProfile();
   // Titel = Dateiname ohne Endung; das Beispiel trägt den Zusatz
@@ -1251,6 +1427,9 @@ function buildPageSvgs() {
   const title = state.fileName.replace(
     /\.(mid|midi|mscz|mscx|musicxml|mxl|xml|png|jpg|jpeg|gif|webp|pdf)$/i, '')
     + (state.sourceIsDemo ? ' (Beispiel)' : '');
+  // Notensatz-Ziele (Standard/Boomwhacker): eigenes Notensystem statt des
+  // Veeh-Blatts
+  if (state.notation !== 'veeh') return buildBoomwhackerSvgs(title);
   const totalBeats = state.info.totalBeats;
   const { pageH, staffH, beatsPerPage } = pageMetrics(profile);
   // Kompression-Meldung/Seitenwahl nur bei SPÜRBAR verkleinertem Abstand
@@ -1330,6 +1509,7 @@ function copyOverlays(list) {
 
 function render() {
   syncNotationBtn();
+  syncNotenbildUI(); // Checkbox-Sichtbarkeit hängt am Ergebnis (twoVoices)
   syncCut(); // Bereich-Zeile bleibt nach jeder Konvertierung aktuell
   // Text-Ziel mit aktivem Editor: die Vorschau zeigt das editierbare
   // Notationstext-Feld statt des Harfen-Blatts (ersetzt es, nicht ergänzt).
@@ -1574,15 +1754,32 @@ async function saveSheetPdf() {
   }
   const profile = currentProfile();
   const { svgs, pages, title } = buildPageSvgs();
+  // Boomwhacker-Ziel: freie Seitenhöhe (ein Blatt mit Systemumbruch) –
+  // A4-Quer-Breite, Höhe aus dem SVG-Seitenverhältnis (pageMm); das
+  // Standard-Blatt bleibt beim DIN-Format des Profils.
+  let pageMm = null;
+  if (state.notation !== 'veeh') {
+    const vb = svgs[0].match(/viewBox="0 0 (\d+) (\d+)"/);
+    if (vb) pageMm = [297, 297 * (+vb[2] / +vb[1])];
+  }
   setBusy(true, 'PDF wird erstellt…');
   try {
-    const { buildScreenPdf } = await import('./pdf.js');
+    const { buildScreenPdf } = await import('./pdf.js?v=2');
     const doc = await buildScreenPdf(svgs, undefined,
-      { orientation: profile.orientation, pageSize: profile.pageSize });
+      pageMm ? { pageMm }
+        : { orientation: profile.orientation, pageSize: profile.pageSize });
     doc.save(`${title}.pdf`);
-    setInfo(`${title}.pdf gespeichert – ${pages} Seite(n) DIN ${profile.pageSize.toUpperCase()} `
-      + `${profile.orientation === 'landscape' ? 'quer' : 'hoch'}, `
-      + 'genau wie in der App angezeigt (300 dpi). Drucken mit „Tatsächliche Größe".');
+    setInfo(pageMm
+      ? `${title}.pdf gespeichert – ${state.notation === 'standard'
+        ? 'Schwarzweiß-Notensatz' : 'Boomwhacker-Notensatz'}`
+        + (state.notation === 'boomwhacker' && state.notaDark
+          ? ' (dunkle Seite)' : '')
+        + (state.info && state.info.twoVoices && state.nota2stimmig
+          ? ', beide Stimmen in einem Notensystem' : '')
+        + ', genau wie in der App angezeigt (300 dpi).'
+      : `${title}.pdf gespeichert – ${pages} Seite(n) DIN ${profile.pageSize.toUpperCase()} `
+        + `${profile.orientation === 'landscape' ? 'quer' : 'hoch'}, `
+        + 'genau wie in der App angezeigt (300 dpi). Drucken mit „Tatsächliche Größe".');
   } catch (err) {
     setInfo(`PDF-Export fehlgeschlagen (${err.message}) – Druckfenster als Fallback.`
       + (profile.id === 'standard25' && profile.pageSize === 'a4' ? ''
@@ -1731,7 +1928,11 @@ async function buildExportScore() {
  */
 async function exportSheet() {
   const target = $('#exportTarget').value;
-  if (target === 'veeh') { await saveSheetPdf(); return; }
+  // Veeh-Blatt und beide Notensätze sind PDF-Pfade (saveSheetPdf rendert
+  // das aktuelle Blatt); die Text-Ziele konvertieren die IR.
+  if (target === 'veeh' || target === 'standard' || target === 'boomwhacker') {
+    await saveSheetPdf(); return;
+  }
   const tgt = EXPORT_TARGETS[target];
   if (!tgt) { setInfo(`Unbekanntes Export-Ziel: ${target}`, true); return; }
   if (!state.buf && !state.omrPages && !state.melody) {
@@ -2918,12 +3119,82 @@ function init() {
   });
   $('#printBtn').addEventListener('click', exportSheet);
 
-  // Ziel-Dropdown: Text-Ziele (ABC/MusicXML/LilyPond) zeigen in der Vorschau
-  // das editierbare Notationstext-Feld (statt des Harfen-Blatts); die übrigen
-  // Ziele zeigen das Blatt. Der Text wird einmalig aus der Quelle erzeugt
-  // und anschließend (auch bearbeitet) im Zustand editTexts gehalten.
+  // Eigenes Ziel-Widget (Knopf + Popup-Liste): die native Select-Liste
+  // öffnet sich nach unten und ragt bei wenig Platz im Fenster aus dem
+  // Fenster; diese Liste wechselt auf oben, wenn darunter zu wenig Raum
+  // ist. Das native <select> bleibt versteckt die Quelle der Wahrheit –
+  // gesamte Logik liest $('#exportTarget').value, das Widget löst dasselbe
+  // change-Event aus (syncNotenbildUI, ensureEditText, … laufen unverändert).
+  {
+    const sel = $('#exportTarget');
+    const btn = $('#exportTargetBtn');
+    const lbl = $('#exportTargetLabel');
+    const pop = $('#exportTargetPop');
+    const widget = btn.closest('.zielWidget');
+
+    const zielSync = () => {
+      const cur = sel.options[sel.selectedIndex];
+      lbl.textContent = cur ? cur.textContent : '';
+      btn.disabled = sel.disabled;
+    };
+    const zielClose = () => {
+      pop.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+    };
+    const zielOpen = () => {
+      pop.innerHTML = '';
+      for (const o of sel.options) {
+        const it = document.createElement('div');
+        it.className = 'zielItem' + (o.selected ? ' sel' : '');
+        it.setAttribute('role', 'option');
+        it.setAttribute('aria-selected', o.selected ? 'true' : 'false');
+        it.textContent = o.textContent;
+        it.addEventListener('click', () => {
+          sel.value = o.value;
+          zielSync();
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          zielClose();
+        });
+        pop.appendChild(it);
+      }
+      pop.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      // Richtung erst nach dem Einblenden messen: unten weniger Platz als
+      // die Liste braucht und oben mehr → nach oben öffnen.
+      const r = btn.getBoundingClientRect();
+      const need = pop.offsetHeight + 8;
+      const unten = window.innerHeight - r.bottom;
+      const oben = r.top;
+      pop.classList.toggle('up', unten < need && oben > unten);
+    };
+    btn.addEventListener('click', () => {
+      if (pop.hidden) zielOpen(); else zielClose();
+    });
+    document.addEventListener('click', (e) => {
+      if (!widget.contains(e.target)) zielClose();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') zielClose();
+    });
+    sel.addEventListener('change', zielSync);
+    zielSync();
+  }
+
+  // Ziel-Dropdown: die beiden Notensatz-Ziele (Standard/Boomwhacker) wählen
+  // das gerenderte Notensystem (Melodie bleibt unverändert) und rendern
+  // sofort; Text-Ziele (ABC/MusicXML/LilyPond) zeigen in der Vorschau das
+  // editierbare Notationstext-Feld (statt des Blatts). Der Text wird einmalig
+  // aus der Quelle erzeugt und anschließend (auch bearbeitet) im Zustand
+  // editTexts gehalten.
   $('#exportTarget').addEventListener('change', async () => {
     const t = $('#exportTarget').value;
+    if (t === 'veeh' || t === 'standard' || t === 'boomwhacker') {
+      state.notation = t;
+      syncNotenbildUI();
+      state.notationView = 'sheet';
+      render();
+      return;
+    }
     if (!isTextTarget(t)) {
       state.notationView = 'sheet';
       render();
@@ -2992,6 +3263,22 @@ function init() {
     state.paperSize = $('#paper').value;
     if (state.melody) render(); else setPreview('');
   });
+
+  // Dunkle Seite (Beamer/digitale Tafel): sichtbar nur für die beiden
+  // Notensätze (syncNotenbildUI); die Wahl selbst läuft über das
+  // Ziel-Dropdown (siehe dortiger Change-Listener).
+  $('#notaDark').addEventListener('change', () => {
+    state.notaDark = $('#notaDark').checked;
+    if (state.melody) render();
+  });
+
+  // Beide Stimmen in einem Notensystem (zweistimmig): nur bei zweistimmigem
+  // Ergebnis sichtbar (syncNotenbildUI); Stimmtrennung je Block = Standard.
+  $('#nota2stimmig').addEventListener('change', () => {
+    state.nota2stimmig = $('#nota2stimmig').checked;
+    if (state.melody) render();
+  });
+  syncNotenbildUI();
   syncPaperUI();
 
   // ABC/LilyPond: Stimmen-Wahl (der gemeinsame Knopf oben sieht scoreConvert)

@@ -1,6 +1,17 @@
 /* Layout „Karten“ (Vorschlag A): Jede Gruppe links als eigene weiße Karte,
    rechts die Blatt-Vorschau. Akzentfarbe blau, verspielte Gruppen mit
    farbigem Strich vor der Überschrift. */
+/* Bravura (SMuFL, SIL OFL 1.1 – siehe fonts/OFL.txt): Notenzeichen im
+   Notensatz (Köpfe, Schlüssel, Vorzeichen, Pausen, Fahnen). Nur für die
+   Bildschirmdarstellung; der PDF-Export bettet die Schrift als
+   data-URI direkt ins SVG ein (js/pdf.js rasterizeSvg). */
+@font-face {
+  font-family: 'Bravura';
+  src: url('../fonts/Bravura.woff2') format('woff2');
+  font-weight: normal;
+  font-style: normal;
+}
+
 :root {
   --ink: #22252a;
   --muted: #7c828c;
@@ -154,6 +165,94 @@ select, input[type=number] {
 }
 
 input[type=number] { width: 4.6rem; }
+
+/* Ziel-Zeile: „Ziel:" bleibt linksbündig, das Widget rückt mit
+   margin-left:auto bis an den rechten Kartenrand – dessen rechte Kante
+   fluchtet mit dem vollbreiten Exportieren-Knopf darüber (die Popup-Liste
+   hängt mit right:0 am Widget und erbt dieselbe Ausrichtung). */
+.col-input .card section .zielWrap {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  position: relative;
+}
+
+/* Eigenes Ziel-Widget (Button + Popup-Liste) statt nativer Select-Liste:
+   die Liste öffnet sich nach unten, und wenn darunter zu wenig Platz im
+   Fenster ist (und oben mehr), nach oben – die native Liste ragt sonst
+   aus dem Fenster. Das native <select> bleibt versteckt die Quelle der
+   Wahrheit (.value, change-Events) für den Rest der App. */
+/* Das Widget füllt den Rest der Zeile hinter „Ziel:" (kein leerer
+   Zwischenraum dazwischen); der Knopf ist damit im geschlossenen
+   Zustand so breit wie die Popup-Liste, rechte Kante bündig mit dem
+   Exportieren-Knopf. */
+.zielWidget {
+  flex: 1;
+  min-width: 0;
+}
+
+.zielNative {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.zielBtn {
+  font: inherit;
+  padding: .38rem .55rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  justify-content: space-between;
+}
+
+.zielBtn:hover { border-color: var(--accent); }
+
+.zielCaret { color: var(--muted); font-size: .8em; }
+
+/* Geöffnet ist die Liste nur so breit wie ihr breiteres Element
+   (Inhaltsbreite) und hängt mit right:0 am rechten Rand der Zeile –
+   dort fluchtet sie mit dem Exportieren-Knopf; kein Leerraum rechts
+   im Listenrahmen. Der Knopf selbst bleibt im geschlossenen Zustand
+   über die volle Restbreite der Zeile gezogen. */
+.zielPop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(16, 24, 40, .14);
+  padding: 4px 0;
+  z-index: 60;
+  white-space: nowrap;
+}
+
+/* Genug Platz oben (oder zu wenig unten): Liste über dem Knopf. */
+.zielPop.up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.zielItem {
+  padding: .4rem .7rem;
+  cursor: pointer;
+}
+
+.zielItem:hover { background: #eef2ff; }
+
+.zielItem.sel { font-weight: 600; color: var(--accent); }
 
 #applyBtn, #playBtn, #printBtn, #convertBtn,
 #notationBtn, #notationApplyBtn, #notationRegenBtn {

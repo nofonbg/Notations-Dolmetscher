@@ -28,40 +28,51 @@ import { fitPitchesToRange, midiPitchToVeeh, midiNoteName } from './midi.js';
  *     wird auf ihre Onsets addiert (0 = Anfang bündig – bei gleicher Quelle
  *     wie OMR/MusicXML identisches Raster).
  *   shift: manueller Versatz (Halbtöne) wie bei fitPitchesToRange;
- *     null = automatisch bester Versatz über den GEMEINSAMEN Umfang.
+ *     null = automatisch je eigener bester Versatz: Stimme 1 wird in den
+ *     Harfen-Umfang eingepasst (sie führt), Stimme 2 wird anschließend
+ *     dazu transponiert – soweit im Tonraum möglich (Töne, die immer noch
+ *     nicht passen, werden PAUSE). Ein manueller Versatz gilt für beide
+ *     Stimmen gleich.
  *   min/max: Grenztöne des Harfen-Umfangs (Standard: g–g'').
  *
  * @returns {{ melody: object[], info: object }}
  *   melody: { note, beats, lyric, t, voice, outOfRange } – sortiert nach
  *     (t, voice); note = Veeh-Name oder 'PAUSE' (außerhalb des Umfangs).
  *   info: transposed (gesamt), transposed1/transposed2 (je Stimme),
- *     octaveShift/autoShift (gemeinsamer Fit), range (Vereinigung der
- *     Roh-Töne = Original-Tonlage), outOfRange, totalBeats (Spanne bis zum
- *     letzten Onset+Dauer beider Stimmen), twoVoices = true.
+ *     octaveShift/autoShift (Fit von Stimme 1 – sie gibt den Versatz vor),
+ *     range (Vereinigung der Roh-Töne = Original-Tonlage), outOfRange,
+ *     totalBeats (Spanne bis zum letzten Onset+Dauer beider Stimmen),
+ *     twoVoices = true.
  */
 export function mergeVoices(aEvents, bEvents, opts = {}) {
   const { offsetBeats = 0, shift = null, min = null, max = null } = opts;
   // Beide Stimmen auf eine Liste bringen: Stimme 0 unverändert, Stimme 1
-  // mit Zeitversatz. Nur echte Töne gehen in den Fit (Pausen haben keine
-  // Tonhöhe) – die Indizes in fit.out beziehen sich auf diese Liste.
+  // mit Zeitversatz.
   const combined = [];
   for (const ev of aEvents) combined.push({ ev, voice: 0 });
   for (const ev of bEvents) combined.push({ ev, voice: 1 });
-  const real = combined.filter((c) => c.ev.midi !== null);
-  const pitches = real.map((c) => c.ev.midi);
-  const fit = fitPitchesToRange(pitches, { shift, min, max });
-  const outSet = new Set(fit.out);
+  // Je eigener Fit in den Harfen-Umfang (Nur echte Töne gehen in den Fit –
+  // Pausen haben keine Tonhöhe): Stimme 1 eingepasst, Stimme 2 dazu
+  // transponiert, soweit im Tonraum möglich. Ein gemeinsamer Fit würde der
+  // tiefen Stimme einen Versatz aufzwingen, der die führende Melodie aus
+  // dem Tonraum holt – je eigener Fit hält beide spielbar.
+  const rawA = aEvents.filter((ev) => ev.midi !== null).map((ev) => ev.midi);
+  const rawB = bEvents.filter((ev) => ev.midi !== null).map((ev) => ev.midi);
+  const fit1 = fitPitchesToRange(rawA, { shift, min, max });
+  const fit2 = fitPitchesToRange(rawB, { shift, min, max });
+  const out1 = new Set(fit1.out);
+  const out2 = new Set(fit2.out);
 
   const melody = [];
   const outOfRange = [];
   let t1 = 0, t2 = 0;
-  let pi = 0; // Position im Fit (nur echte Töne)
+  let pa = 0, pb = 0; // Position im je-stimmigen Fit (nur echte Töne)
   for (const c of combined) {
     const ev = c.ev;
     if (ev.midi === null) continue; // Pause: Zeit vergeht ohne Note
-    const p2 = fit.pitches[pi];
-    const out = outSet.has(pi);
-    pi += 1;
+    const pi = c.voice === 0 ? pa++ : pb++;
+    const p2 = (c.voice === 0 ? fit1 : fit2).pitches[pi];
+    const out = (c.voice === 0 ? out1 : out2).has(pi);
     if (p2 !== ev.midi) { if (c.voice === 0) t1 += 1; else t2 += 1; }
     if (out) {
       outOfRange.push(midiNoteName(ev.midi) + (c.voice === 1 ? ' (2. Stimme)' : ''));
@@ -83,10 +94,10 @@ export function mergeVoices(aEvents, bEvents, opts = {}) {
       transposed: t1 + t2,
       transposed1: t1,
       transposed2: t2,
-      octaveShift: fit.shift,
-      autoShift: fit.autoShift,
-      range: pitches.length
-        ? [Math.min(...pitches), Math.max(...pitches)] : null,
+      octaveShift: fit1.shift,
+      autoShift: fit1.autoShift,
+      range: (rawA.length + rawB.length)
+        ? [Math.min(...rawA, ...rawB), Math.max(...rawA, ...rawB)] : null,
       outOfRange,
       // Zeit-Modus: Länge = Spanne bis zum letzten Onset+Dauer (die Summe
       // beider Stimmen würde sich doppeln)

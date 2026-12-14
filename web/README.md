@@ -134,14 +134,24 @@ danach im Browser `http://127.0.0.1:8765/` öffnen.
 | `js/omr.js` | Browser-Minimal-OMR (Pixel → Notenköpfe), Fallback ohne Helfer |
 | `js/filekind.js` | Dateityp-Erkennung (Name/Inhalt/MIME) |
 | `js/harp.js` | `HARP_PROFILES`: Standard 25 / Basis 18 / Solo 37 (Platzhalter), Umfang + Seitenformat |
+| `js/boomwhacker.js` | Boomwhacker-Farbcodes (paletten chromatisch/diatonisch, aus `Quellen/boomwhacker/` gesampelt) + deutsche Notennamen |
+| `js/boomwhacker-notensatz.js` | eigener Renderer für farbige Boomwhacker-Spielblätter (Notenzeichen als Bravura-Glyphen, siehe `js/smufl.js`) |
+| `js/smufl.js` | SMuFL-Glyphentabelle (Codepoints + Bounding-Boxen, Bravura) + Platzierungs-Helfer |
 | `js/app.js` | Upload → Typkennung → Parser → SVG-Vorschau; Harfen-Wechsel, Versatz, Seiten |
 | `js/player.js` | Abspielfunktion (Web Audio API): Zupf-Klang, Tempo, Note-Highlight |
 | `js/pdf.js` | WYSIWYG-PDF-Export (jsPDF, 300 dpi, hoch/quer) |
 | `js/print.js` | Fallback-Druckfenster (Kalibrierseite + Blätter) |
 | `js/zip.js` | Minimal-ZIP-Reader (STORED/DEFLATE via browsernatives `DecompressionStream`) |
 | `js/xml.js` | Minimal-XML-Parser (Browser + Node) |
-| `js/vendor/jspdf.umd.min.js` | vendored jsPDF (einzige externe Library, nur für Export) |
+| `js/vendor/jspdf.umd.min.js` | vendored jsPDF (nur für Export) |
+| `fonts/Bravura.woff2`, `fonts/Bravura.json`, `fonts/OFL.txt` | Bravura-Notenschrift (SIL OFL 1.1) für den Notensatz + Glyphen-Metadaten + Lizenztext |
 | `package.json` | nur `{ "type": "module" }` für Node-Test |
+
+Nicht zum Veröffentlichungsteil gehören (verschoben nach `Quellen/`):
+der VexFlow-Browser-Prototyp samt Library (`Quellen/Entwurf/`),
+Test-Fixtures und MIDI-Generatoren (`Quellen/Testdaten/`) sowie die
+Node-Test-Suiten samt Screenshot-Generator (`Quellen/test/`, nur lokal –
+das Repo enthält keine Test-Dateien).
 
 
 ## Lizenzen & Quellen (OMR-Werkzeuge)
@@ -164,11 +174,41 @@ danach im Browser `http://127.0.0.1:8765/` öffnen.
   ebenfalls nur als externes Kommandozeilen-Tool aufgerufen, nicht
   eingebunden (<https://poppler.freedesktop.org>).
 - **jsPDF** (`js/vendor/`): MIT-Lizenz (<https://github.com/parallax/jsPDF>).
-- **MusicXML**: offener, gebührenfreier Standard (W3C/MusicXML), keine
-  Lizenzpflichten für erzeugte Dateien.
+- **Bravura** (`fonts/`): Notenschrift nach SMuFL, **SIL Open Font
+  License 1.1** (<https://github.com/steinbergmedia/bravura>, Lizenztext in
+  `fonts/OFL.txt`). Die App bettet die unveränderte WOFF2 ein (Screen per
+  `@font-face`, PDF-Export als data-URI ins SVG) und nutzt ihre Glyphen
+  für Notenköpfe, Schlüssel, Vorzeichen, Pausen und Fahnen
+  (`js/smufl.js`); Positionierungsregeln aus der SMuFL-Spezifikation.
+  OFL-Pflicht erfüllt: Lizenztext liegt bei, die Schrift wird nicht
+  modifiziert (Derivate dürften nicht „Bravura" heißen).
+- **VexFlow** (5.11.0): MIT-Lizenz
+  (<https://github.com/vexflow/vexflow>). Stand jetzt **nur** im
+  Browser-Prototyp eingesetzt (Bewertung der Library als Notensatz-Engine:
+  chromatische Tonleiter in Violin-/Bassschlüssel, Notenwerte, Balken,
+  Bindungen, Triolen, Vorzeichen, Großsystem); Prototyp und Bundle liegen
+  als Quelle unter `Quellen/Entwurf/` (nicht im Veröffentlichungsteil),
+  in die App selbst ist sie nicht integriert.
+- **Boomwhacker-Farbcodierung** (`js/boomwhacker.js`): Die Farb-Zuordnung
+  wurde gegen die inoffizielle Referenztabelle von
+  [funmusicco.com](https://funmusicco.com/boomwhackers) abgeglichen.
+- **MusicXML**: offener, gebührenfreier Standard der W3C Music Notation
+  Community Group (Final Community Group Report, Juni 2021; lizenziert
+  unter der W3C Community Final Specification Agreement – kein formaler
+  W3C-Standard). Keine Lizenzpflichten für erzeugte Dateien.
+- **ABC-Notation** (Chris Walshaw): offenes Textformat; die Dokumentation
+  (abcnotation.com-Wiki) steht unter CC BY-NC-SA 3.0. Die App enthält
+  keine Wiki-Inhalte, sondern eine eigene, unabhängige Implementation
+  der Format-Syntax – keine Ableitung, keine Lizenzpflicht.
+- **LilyPond** (GPL-3.0) und **MuseScore** (AGPL-3.0): Die App liest und
+  schreibt nur deren **Dateiformate** (Text- bzw. ZIP+XML-Struktur) mit
+  eigener Implementierung – es wird kein Programmcode dieser Projekte
+  eingebunden oder weitergegeben, daher keine Copyleft-Wirkung.
 
 ## Lizenz
 
 MIT-Lizenz (siehe [`LICENSE`](../LICENSE) im Projektstammverzeichnis).
 Urheberrechtlich geschütztes Notenschrifttum wird nicht mitverteilt;
 die App ist für eigene Partituren und gemeinfreies Material bestimmt.
+Eine Prüfung aller Normen, Standards und Fremdkomponenten ist intern
+dokumentiert (Bericht liegt außerhalb des Veröffentlichungs-Teils).
