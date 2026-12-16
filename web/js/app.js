@@ -32,7 +32,7 @@ import { buildPrintHtml } from './print.js?v=48';
 import { melodyToScore, normalizeScore, scoreTotalBeats } from './score.js';
 import { exportAbc } from './export-abc.js';
 import { exportLilypond } from './export-lilypond.js';
-import { exportMusicXml } from './export-musicxml.js';
+import { exportMusicXml } from './export-musicxml.js?v=3';
 import { exportMidi } from './export-midi.js';
 
 // Lokaler OMR-Helfer (tools/start-omr-helper.sh); optional – ohne ihn
@@ -1821,7 +1821,25 @@ function parseNotationToMelody(kind, text) {
 /** Bearbeiteten Text roh in die IR parsen (Export-Quelle). */
 function parseNotationToScore(kind, text) {
   if (kind === 'musicxml') {
-    return musicXmlToMelody(text, { raw: true, part: 1, bars: 999, firstBar: 1 }).score;
+    // ALLE Parts als IR-Stimmen lesen – der Export darf beim Zwei-Stimmen-
+    // Blatt keine Stimme verlieren (Part 1 allein war der alte Fehler).
+    // Parts ohne Noten fallen weg; Attribute (Tonart/Taktart/Divisionen)
+    // erbt musicXmlToMelody aus Part 1 (Erbteilung dort eingebaut).
+    const base = musicXmlToMelody(text, { raw: true, part: 1, bars: 999, firstBar: 1 }).score;
+    const info = parseMusicXmlInfo(text);
+    const names = info.partNames || [];
+    const notesPerPart = info.notesPerPart || [];
+    const voices = [{ ...base.voices[0], name: names[0] || '' }];
+    for (let p = 2; p <= info.parts; p++) {
+      if ((notesPerPart[p - 1] || 0) === 0) continue; // leeren Part überspringen
+      const ra = musicXmlToMelody(text, { raw: true, part: p, bars: 999, firstBar: 1 });
+      voices.push({
+        id: String(p - 1),
+        name: names[p - 1] || `Stimme ${p}`,
+        events: ra.score.voices[0].events,
+      });
+    }
+    return { ...base, voices };
   }
   const opts = {
     raw: true,
@@ -2108,9 +2126,14 @@ async function exportSheet() {
   }
   setBusy(true, `${tgt.label} wird exportiert…`);
   try {
-    // Editierbarer Notationstext ist die Export-Quelle, sobald für das Ziel
-    // ein (ggf. bearbeiteter) Text vorliegt – „Exportieren" lädt ihn.
+    // Editierbarer Notationstext ist die Export-Quelle nur, wenn er
+    // bearbeitet wurde (editDirty) – dann gilt der Feldtext als Quelle.
+    // Unveränderter Text wird NICHT erneut geparst: das würde beim
+    // Mehr-Stimmen-Export alle Parts außer Part 1 verlieren, und der Text
+    // kann gegenüber der Quelle veraltet sein (er wird nur per „Aktualisieren"
+    // neu erzeugt). Ohne Bearbeitung: frische IR direkt aus der Quelle.
     const score = isTextTarget(target) && state.editTexts[target] != null
+      && state.editDirty[target]
       ? parseNotationToScore(target, state.editTexts[target])
       : await buildExportScore();
     if (!score.meta.tempoBpm) score.meta.tempoBpm = Number($('#bpm').value) || 120;

@@ -17,9 +17,11 @@
  *   - Akkorde: jeder Ton ein <note>-Element mit <chord/> vor <pitch>; die
  *     Dauer steht bei allen auf dem Wert des Haupttons (der Parser schiebt
  *     die Zeit nur beim Hauptton).
- *   - <alter> nur, wenn es vom Tonart-Vorzeichen abweicht: der Parser leitet
- *     fehlendes <alter> aus <key><fifths> ab – ein Natur-Ton in einer
- *     Vorzeichen-Tonart braucht ein explizites <alter>0</alter>.
+ *   - <alter> explizit, sobald der Ton nicht auf Natur steht (auch wenn er
+ *     dem Tonart-Vorzeichen entspricht – MuseScore leitet ein fehlendes
+ *     <alter> nicht zuverlässig aus dem Vorzeichen ab und klingt sonst einen
+ *     halben Ton daneben). <accidental> nur bei Abweichung vom Vorzeichen
+ *     ( Natur-Ton in einer Vorzeichen-Tonart).
  *   - Pausen: <rest/> + Dauer; Lücken werden aufgefüllt, alle Parts teilen
  *     die Taktstruktur.
  *   - Taktart: <time> im ersten Takt und bei jedem Wechsel (der Parser
@@ -149,19 +151,41 @@ export function exportMusicXml(score, opts = {}) {
   s.voices.forEach((voice, vi) => {
     lines.push(`  <part id="P${vi + 1}">`);
     const groups = groupsOf(voice);
-    // <alter> weglassen, wenn es dem Tonart-Vorzeichen entspricht (der
-    // Parser leitet es dann gleich wieder ab) – sonst explizit schreiben.
+    // Vorzeichen-Regeln für <pitch>/<accidental>:
+    // - <alter> wird IMMER explizit geschrieben, sobald der Ton vom
+    //   Naturzustand abweicht – auch dann, wenn er dem Tonart-Vorzeichen
+    //   entspricht. MuseScore leitet ein fehlendes <alter> NICHT zuverlässig
+    //   aus dem Vorzeichen ab (Verifiziert per CLI: ein E ohne <alter> in
+    //   B-/E-Vorzeichen klingt als E nat – eine_halber-Ton-Fehler).
+    // - <accidental> (Notations-Hinweis) nur bei Abweichung vom Vorzeichen
+    //   (natürliches E in B-/E-Vorzeichen → <accidental>natural</accidental>).
     const keyDefault = (step) => keyMap[String(step).toUpperCase()] ?? 0;
+    const ACC_NAMES = {
+      '-2': 'double-flat', '-1': 'flat', 0: 'natural', 1: 'sharp', 2: 'double-sharp',
+    };
+
+    // Notation eines Tons: {step, alter, octave} (IR-Schreibweise oder aus
+    // MIDI über die Tonart abgeleitet).
+    const spellingOf = (tone) => {
+      if (tone.step !== undefined && tone.octave !== undefined) {
+        return { step: String(tone.step).toUpperCase(), alter: tone.alter || 0, octave: tone.octave };
+      }
+      const sp = midiToSpelling(tone.midi, keyFifths);
+      return { step: String(sp.step).toUpperCase(), alter: sp.alter, octave: sp.octave };
+    };
 
     // Ein Notenkopf als <pitch>-Block (Großbuchstabe = MusicXML-Standard).
-    const pitchXml = (tone) => {
-      const sp = tone.step !== undefined && tone.octave !== undefined
-        ? { step: tone.step, alter: tone.alter || 0, octave: tone.octave }
-        : midiToSpelling(tone.midi, keyFifths);
-      const step = String(sp.step).toUpperCase();
-      const alter = sp.alter || 0;
-      const alterXml = alter !== keyDefault(step) ? `<alter>${alter}</alter>` : '';
-      return `        <pitch><step>${step}</step>${alterXml}<octave>${sp.octave}</octave></pitch>`;
+    const pitchXml = (sp) => {
+      const alterXml = sp.alter !== keyDefault(sp.step) || sp.alter !== 0
+        ? `<alter>${sp.alter}</alter>` : '';
+      return `        <pitch><step>${sp.step}</step>${alterXml}<octave>${sp.octave}</octave></pitch>`;
+    };
+
+    // <accidental>-Zeile (nach <dot/>, vor <time-modification>) oder ''.
+    const accidentalXml = (sp) => {
+      if (!sp || sp.alter === keyDefault(sp.step)) return '';
+      const name = ACC_NAMES[String(sp.alter)];
+      return name ? `        <accidental>${name}</accidental>` : '';
     };
 
     // Dauer-Pläne: direkt (Typ + Punkte), Zerlegt (Bindung) oder Tuplet.
@@ -185,14 +209,24 @@ export function exportMusicXml(score, opts = {}) {
     // Dauer tragen (MuseScore-Konvention).
     const noteLines = (toneOrNull, r, tuplet, stop, start, isChordTone, d) => {
       const ticks = Math.max(1, Math.round((tuplet ? d : r.v) * DIVISIONS));
+      const sp = toneOrNull ? spellingOf(toneOrNull) : null;
       const L = ['      <note>'];
       if (isChordTone) L.push('        <chord/>');
-      if (toneOrNull) L.push(pitchXml(toneOrNull));
+      if (sp) L.push(pitchXml(sp));
       else L.push('        <rest/>');
       L.push(`        <duration>${ticks}</duration>`);
+      // Spec-Reihenfolge (DTD): <tie> steht DIREKT nach <duration> – vor
+      // <voice>/<type>/<dot>/<accidental>. MuseScore validiert strikt und
+      // meldet sonst „Element tie is not defined in this scope".
+      if (!isChordTone) {
+        if (stop) L.push('        <tie type="stop"/>');
+        if (start) L.push('        <tie type="start"/>');
+      }
       L.push('        <voice>1</voice>');
       L.push(`        <type>${TYPE_NAMES[r.N]}</type>`);
       for (let k = 0; k < (r.dots || 0); k++) L.push('        <dot/>');
+      const acc = accidentalXml(sp); // Spec-Reihenfolge: nach <dot/>, vor Tuplett
+      if (acc) L.push(acc);
       if (tuplet) {
         L.push('        <time-modification>');
         L.push(`          <actual-notes>${tuplet.a}</actual-notes>`);
@@ -200,15 +234,11 @@ export function exportMusicXml(score, opts = {}) {
         L.push(`          <normal-type>${TYPE_NAMES[r.N]}</normal-type>`);
         L.push('        </time-modification>');
       }
-      if (!isChordTone) {
-        if (stop) L.push('        <tie type="stop"/>');
-        if (start) L.push('        <tie type="start"/>');
-        if (stop || start) {
-          L.push('        <notations>');
-          if (stop) L.push('          <tied type="stop"/>');
-          if (start) L.push('          <tied type="start"/>');
-          L.push('        </notations>');
-        }
+      if (!isChordTone && (stop || start)) {
+        L.push('        <notations>');
+        if (stop) L.push('          <tied type="stop"/>');
+        if (start) L.push('          <tied type="start"/>');
+        L.push('        </notations>');
       }
       L.push('      </note>');
       return L;
