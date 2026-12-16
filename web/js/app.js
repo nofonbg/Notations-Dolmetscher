@@ -223,7 +223,13 @@ async function fetchHelperOmr(file, pageSel = null) {
     method: 'POST', body: file, signal: AbortSignal.timeout(600000),
   });
   const j = await res.json();
-  if (!j.ok) throw new Error(j.error || 'OMR-Helfer: unbekannter Fehler');
+  if (!j.ok) {
+    // Helper läuft (Ping war ok), OMR ist aber fehlgeschlagen → taggen,
+    // damit Aufrufer „Helper läuft nicht“ von „OMR-Fehler“ unterscheiden kann
+    const err = new Error(j.error || 'OMR-Helfer: unbekannter Fehler');
+    err.helperUp = true;
+    throw err;
+  }
   return { up: true, pages: j.pages };
 }
 
@@ -835,8 +841,11 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
   render();
 }
 
-/** Bild → Pixel → Browser-Minimal-OMR (Fallback ohne Helper) */
-async function browserOmr(file) {
+/** Bild → Pixel → Browser-Minimal-OMR (Fallback ohne Helper).
+ *  helperNote: optionaler Hinweis, dass der Helper (Audiveris) nicht lief
+ *  oder fehlschlug – der degradierte Modus soll für den Nutzer erkennbar
+ *  sein (sonst wirkt OMR „kaputt“, obwohl nur der Fallback lief). */
+async function browserOmr(file, helperNote = '') {
   const bmp = await createImageBitmap(file);
   const scale = Math.min(1, 2000 / bmp.width); // Performance-Grenze
   const w = Math.max(1, Math.round(bmp.width * scale));
@@ -849,6 +858,7 @@ async function browserOmr(file) {
   if (!r.melody.length) throw new Error(r.warnings.join(' ') || 'keine Noten erkannt');
   state.melody = r.melody;
   state.warnings = r.warnings;
+  if (helperNote) state.warnings.push(helperNote);
   state.info = {
     note: 'Browser-Minimal-OMR',
     totalOnsets: r.melody.length,
@@ -896,6 +906,27 @@ function restoreLastGood(errorMessage) {
   render();
   updateAnts();
   if (errorMessage) setInfo(errorMessage, true); // Fehlermeldung bleibt stehen
+}
+
+/**
+ * Lesbarer OMR-Fehlerblock (mehrzeilig; CSS: .info.error hat
+ * white-space: pre-line). Erst die Ursache, dann der manuelle Weg –
+ * Audiveris-GUI → MusicXML-Export → .mxl hierher ziehen, ganz ohne
+ * Helper – und zum Schluss die Automatik-Alternative. Der Browser-
+ * Minimal-OMR wird bewusst NICHT erwähnt: scheitert er (was er an
+ * realen Notenbildern regelmäßig tut), ist das für Nutzer:innen kein
+ * hilfreicher Hinweis, nur Lärm.
+ */
+function omrFailMessage(headline) {
+  return headline + '\n\n'
+    + 'So kommen Noten auch ohne Helper hierher:\n'
+    + '  1.  „Audiveris“ öffnen (Ordner „Programme“ bzw. „Applications“)\n'
+    + '  2.  Datei → Open… – Notenbild oder PDF wählen\n'
+    + '  3.  Die Erkennung abwarten; Fehler lassen sich im Editor korrigieren\n'
+    + '  4.  File → Export → MusicXML – die .mxl-Datei speichern\n'
+    + '  5.  Die .mxl-Datei hierher ziehen – die App liest sie direkt ein\n\n'
+    + 'Automatik-Alternative (OMR per Klick, ohne Handarbeit):\n'
+    + 'einmalig  tools/start-omr-helper.sh ausführen – Details: tools/README.md';
 }
 
 /**
@@ -1045,6 +1076,7 @@ async function convertSource(file) {
   showBusyPreview(file.name);
   try {
     let helper = { up: false, pages: null };
+    let helperErr = '';
     try {
       helper = await fetchHelperOmr(file, pageSel);
       if (helper.up && helper.pages && helper.pages.length) {
@@ -1054,21 +1086,35 @@ async function convertSource(file) {
         return;
       }
     } catch (err) {
+      helperErr = err.message;
       setInfo(`OMR-Helfer-Fehler: ${err.message}`, true);
     }
     if (isImage) {
       try {
-        await browserOmr(file);
+        // Helper-Ausfall/Fehler als Warnung mitgeben: der Browser-Fallback
+        // (nur Tonhöhen, ohne Rhythme) soll als solcher erkennbar sein.
+        await browserOmr(file, !helper.up
+          ? 'OMR-Helfer (Audiveris) war nicht erreichbar – es lief nur der Browser-Minimal-OMR. '
+            + 'Für die volle Erkennung (Rhythme, Punkte, Balken, Vorzeichen) den Helper starten: '
+            + 'tools/start-omr-helper.sh (Details: tools/README.md).'
+          : (helperErr ? `OMR-Helfer-Fehler: ${helperErr} – es lief nur der Browser-Minimal-OMR.` : ''));
         return;
-      } catch (err) {
-        // Läuft der Helper nicht: kurzer Hinweis (Details in der Readme.md);
-        // die Browser-Meldung erscheint nur, wenn der Helper lief.
-        clearFailedPreview(helper.up
-          ? `Noten-Erkennung im Browser (Minimal-Variante) scheiterte: ${err.message}`
-          : 'Der OMR-Helfer (Audiveris) läuft nicht – bitte erst starten, siehe Readme.md');
+      } catch {
+        // Browser-Minimal-OMR gescheitert und/oder Helper mit Fehler:
+        // lesbare Ursache + manueller Weg (omrFailMessage). Der interne
+        // Browser-Fehler selbst wird nicht genannt – für Nutzer:innen
+        // ohne Wert, s. Kommentar bei omrFailMessage.
+        clearFailedPreview(omrFailMessage(helper.up
+          ? `OMR fehlgeschlagen – Fehler des OMR-Helfers: ${helperErr || 'unbekannt'}`
+          : 'OMR nicht möglich – der OMR-Helfer (Audiveris) war nicht erreichbar'));
       }
     } else {
-      clearFailedPreview('Der OMR-Helfer (Audiveris) läuft nicht – bitte erst starten, siehe Readme.md');
+      // PDF: kein Browser-Fallback. Läuft der Helper und meldet einen
+      // Fehler, diesen als Ursache zeigen; sonst denselben Block mit
+      // „Helper läuft nicht“ als Ursache.
+      clearFailedPreview(omrFailMessage(helperErr
+        ? `OMR fehlgeschlagen – Fehler des OMR-Helfers: ${helperErr}`
+        : 'OMR nicht möglich – der OMR-Helfer (Audiveris) läuft nicht'));
     }
   } finally {
     setBusy(false); // jeder Pfad (Erfolg/Fehler) räumt den Busy-Zustand ab

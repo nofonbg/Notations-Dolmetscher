@@ -17,7 +17,9 @@ if ! command -v java >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ ! -f tools/OmrHelper.class ]; then
+# Neu übersetzen, wenn die Klasse fehlt ODER die Quelle neuer ist
+# (sonst läuft unter Umständen eine veraltete .class weiter)
+if [ ! -f tools/OmrHelper.class ] || [ tools/OmrHelper.java -nt tools/OmrHelper.class ]; then
   echo "Übersetze OmrHelper.java …"
   javac -d tools tools/OmrHelper.java || exit 1
 fi

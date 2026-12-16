@@ -186,42 +186,49 @@ public class OmrHelper {
             Files.write(src, data);
 
             List<Path> musicXmls = new ArrayList<>();
+            StringBuilder diag = new StringBuilder(); // Audiveris-Fehldiagnose (leerer Export)
             String ext = name.toLowerCase();
             if (ext.endsWith(".pdf")) {
-                // PDF pro Seite rastern (pdftoppm via poppler), dann je Seite OMR.
-                // Eigener Ausgabe-Ordner pro Seite, sonst listet jeder Lauf auch
-                // die Ergebnisse der vorherigen Seiten mit.
-                List<Path> pages = rasterizePdf(src, dir);
-                if (pages.isEmpty()) { send(ex, 500, "{\"ok\":false,\"error\":\"pdftoppm erzeugte keine Seiten\"}"); return; }
-                // Seitenauswahl anwenden (1-basiert); ungültige Auswahl -> Fehler
+                // PDF-Seiten als PNG rastern (pdftoppm via poppler), dann je
+                // Seite OMR. Eigener Ausgabe-Ordner pro Seite, sonst listet
+                // jeder Lauf auch die Ergebnisse der vorherigen Seiten mit.
+                int total = pdfPageCount(src);
+                if (total < 1) { send(ex, 500, "{\"ok\":false,\"error\":\"pdfinfo: keine Seitenzahl\"}"); return; }
                 if (!pageSel.isEmpty()) {
-                    List<Path> filtered = new ArrayList<>();
-                    for (int i = 0; i < pages.size(); i++) {
-                        if (pageSel.contains(i + 1)) filtered.add(pages.get(i));
+                    // Seitenauswahl (1-basiert) prüfen, bevor gerastert wird
+                    for (int pg : pageSel) {
+                        if (pg < 1 || pg > total) {
+                            send(ex, 400, "{\"ok\":false,\"error\":\"Seitenauswahl außerhalb des PDF (1–"
+                                    + total + ")\"}");
+                            return;
+                        }
                     }
-                    if (filtered.isEmpty()) {
-                        send(ex, 400, "{\"ok\":false,\"error\":\"Seitenauswahl außerhalb des PDF (1–"
-                                + pages.size() + ")\"}");
-                        return;
-                    }
-                    pages = filtered;
                 }
-                int pg = 0;
+                // Nur die gewählten Seiten rastern (pdftoppm -f/-l): für 3 Seiten
+                // muss ein 60-seitiges PDF nicht vollständig gerastert werden.
+                List<Path> pages = rasterizePdf(src, dir, pageSel);
+                if (pages.isEmpty()) { send(ex, 500, "{\"ok\":false,\"error\":\"pdftoppm erzeugte keine Seiten\"}"); return; }
                 for (Path page : pages) {
                     Path pageDir = Files.createTempDirectory(dir, "page-");
-                    musicXmls.addAll(runAudiveris(page, pageDir));
-                    pg++;
+                    musicXmls.addAll(runAudiveris(page, pageDir, diag));
                 }
             } else if (ext.endsWith(".png") || ext.endsWith(".jpg") || ext.endsWith(".jpeg")
                     || ext.endsWith(".gif") || ext.endsWith(".webp")) {
-                musicXmls.addAll(runAudiveris(src, dir));
+                musicXmls.addAll(runAudiveris(src, dir, diag));
             } else {
                 send(ex, 400, "{\"ok\":false,\"error\":\"Nur Bild oder PDF: " + escape(name) + "\"}");
                 return;
             }
 
             if (musicXmls.isEmpty()) {
-                send(ex, 500, "{\"ok\":false,\"error\":\"Audiveris lieferte kein MusicXML\"}");
+                // Diagnose auswerten: Audiveris verwirft Seiten mit zu geringer
+                // Auflösung als „invalid“ („too low interline ... try 300 DPI“) –
+                // das ist die häufigste Ursache für einen leeren Export.
+                String hint = diag.indexOf("too low interline") >= 0
+                        ? " – vermutlich zu niedrig aufgelöst (Bild/PDF mit mind. 300 DPI einlesen)"
+                        : "";
+                send(ex, 500, "{\"ok\":false,\"error\":\"Audiveris lieferte kein MusicXML"
+                        + escape(hint) + "\"}");
                 return;
             }
             StringBuilder sb = new StringBuilder("{\"ok\":true,\"pages\":[");
@@ -280,16 +287,58 @@ public class OmrHelper {
         return s.isEmpty() ? "upload.png" : s;
     }
 
-    static List<Path> rasterizePdf(Path pdf, Path dir) throws Exception {
-        List<Path> out = new ArrayList<>();
-        ProcessBuilder pb = new ProcessBuilder("pdftoppm", "-png", "-r", "200",
-                pdf.toString(), dir.resolve("page").toString());
-        pb.redirectErrorStream(false);
+    /** PDF-Seitenanzahl via pdfinfo (poppler). */
+    static int pdfPageCount(Path pdf) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("pdfinfo", pdf.toString());
+        pb.redirectErrorStream(true);
         Process p = pb.start();
-        p.getInputStream().close();
-        p.getErrorStream().close();
-        if (!p.waitFor(120, TimeUnit.SECONDS)) { p.destroyForcibly(); return out; }
-        if (p.exitValue() != 0) return out;
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        if (!p.waitFor(30, TimeUnit.SECONDS)) { p.destroyForcibly(); return -1; }
+        for (String line : out.split("\n")) {
+            if (line.startsWith("Pages:")) {
+                try { return Integer.parseInt(line.substring(6).trim()); }
+                catch (NumberFormatException e) { return -1; }
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * PDF-Seiten als PNG rastern (pdftoppm via poppler) – 300 DPI.
+     * 200 DPI war zu grob für dichte Chorsätze: Audiveris meldete dann
+     * „too low interline value“ und verwirft die Seiten als invalid, ohne
+     * einen Export zu erzeugen (Warnung im Audiveris-Log empfiehlt 300 DPI).
+     * Ist pageSel (1-basiert) gesetzt, werden nur die gewählten Seiten
+     * gerastert – aufeinanderfolgende Nummern als ein pdftoppm-Aufruf
+     * (-f/-l), für eine kleine Auswahl aus einem Groß-PDF muss das
+     * Dokument also nicht komplett gerastert werden.
+     */
+    static List<Path> rasterizePdf(Path pdf, Path dir, Set<Integer> pageSel) throws Exception {
+        List<int[]> ranges = new ArrayList<>(); // [von, bis], 1-basiert; {0,0} = ganzes Dokument
+        if (pageSel.isEmpty()) {
+            ranges.add(new int[]{ 0, 0 });
+        } else {
+            List<Integer> sorted = new ArrayList<>(pageSel);
+            Collections.sort(sorted);
+            int start = -1, end = -1;
+            for (int pg : sorted) {
+                if (start < 0) { start = end = pg; }
+                else if (pg == end + 1) { end = pg; }
+                else { ranges.add(new int[]{ start, end }); start = end = pg; }
+            }
+            ranges.add(new int[]{ start, end });
+        }
+        for (int[] r : ranges) {
+            List<String> cmd = new ArrayList<>(Arrays.asList("pdftoppm", "-png", "-r", "300"));
+            if (r[0] > 0) { cmd.add("-f"); cmd.add(String.valueOf(r[0])); cmd.add("-l"); cmd.add(String.valueOf(r[1])); }
+            cmd.add(pdf.toString());
+            cmd.add(dir.resolve("page").toString());
+            Process p = new ProcessBuilder(cmd).start();
+            p.getInputStream().close();
+            p.getErrorStream().close();
+            if (!p.waitFor(300, TimeUnit.SECONDS)) { p.destroyForcibly(); continue; }
+        }
+        List<Path> out = new ArrayList<>();
         try (var s = Files.list(dir)) {
             // numerisch sortieren (lexikalisch würde page-10 vor page-2 kommen)
             s.filter(f -> f.getFileName().toString().matches("page-?\\d+\\.png"))
@@ -302,25 +351,45 @@ public class OmrHelper {
         return out;
     }
 
-    static List<Path> runAudiveris(Path input, Path outDir) throws Exception {
+    static List<Path> runAudiveris(Path input, Path outDir, StringBuilder diag) throws Exception {
         List<Path> result = new ArrayList<>();
         // AUDIVERIS ist ein Token-Array (z. B. Flatpak: flatpak run org.audiveris.audiveris)
         List<String> cmd = new ArrayList<>(Arrays.asList(AUDIVERIS));
+        // Achtung: -export ist bei Audiveris ein reines Flag („Export MusicXML“,
+        // MusicXML ist das einzige/Standard-Format) – kein Wert! Ein folgendes
+        // „musicxml“ würde das CLI als zweite Eingabedatei deuten (Fehler +
+        // Exit 1, obwohl der Export klappt).
         cmd.add("-batch"); cmd.add(input.toString());
-        cmd.add("-export"); cmd.add("musicxml"); cmd.add("-output"); cmd.add(outDir.toString());
+        cmd.add("-export"); cmd.add("-output"); cmd.add(outDir.toString());
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
         Process p = pb.start();
-        // Ausgabe konsumieren (sonst kann der Prozess blockieren); Exit-Code ist
-        // unzuverlässig (CLI meldet Fail auch bei erfolgreichem Export) -> Dateien zählen
+        // Ausgabe konsumieren (sonst kann der Prozess blockieren) und bis
+        // 256 KB festhalten – nur für die Fehldiagnose bei leerem Export.
+        // Dateien zählen ist zuverlässiger als der Exit-Code, s. -export oben.
+        StringBuilder cap = new StringBuilder();
         byte[] buf = new byte[8192];
-        try (InputStream is = p.getInputStream()) { while (is.read(buf) > 0) { /* drain */ } }
+        try (InputStream is = p.getInputStream()) {
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                if (cap.length() < 262144) cap.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+            }
+        }
         if (!p.waitFor(600, TimeUnit.SECONDS)) { p.destroyForcibly(); return result; }
         try (var s = Files.list(outDir)) {
             s.filter(f -> f.getFileName().toString().endsWith(".mxl")
                     || f.getFileName().toString().endsWith(".musicxml"))
                     .sorted(Comparator.comparing(f -> f.getFileName().toString()))
                     .forEach(result::add);
+        }
+        // Kein Export erzeugt? Aussagkräftige Zeilen für die Fehlermeldung sichern.
+        if (result.isEmpty() && diag != null) {
+            for (String line : cap.toString().split("\n")) {
+                if (line.contains("flagged as invalid") || line.contains("Could not export")
+                        || line.contains("too low interline")) {
+                    diag.append(line.trim()).append('\n');
+                }
+            }
         }
         return result;
     }

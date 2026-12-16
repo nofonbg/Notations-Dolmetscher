@@ -373,14 +373,20 @@ input[type=number] { width: 4.6rem; }
   font-size: .95rem;
 }
 
-/* Fehlermeldungen: weiße Schrift auf rotem Grund (gut sichtbar, eindeutig
-   als Fehler gekennzeichnet) */
+/* Fehlermeldungen: heller roter Grund mit dunkelroter Schrift (weiß auf
+   sattem Rot war bei mehrzeiligen Blöcken schwer lesbar – s. omrFailMessage)
+   + kräftiger Rand links für die Fehler-Kennzeichnung. Zeilenabstand 1.7,
+   damit die nummerierten Wege bequem lesbar bleiben. Mehrzeilige Blöcke
+   behalten ihre Zeilenumbrüche. */
 .info.error {
-  color: #fff;
-  background: rgb(204, 0, 0);
-  font-weight: 600;
-  padding: .45rem .7rem;
+  color: #7d1616;
+  background: #fdecec;
+  border-left: 4px solid #cc0000;
+  font-weight: 500;
+  line-height: 1.7;
+  padding: .6rem .8rem;
   border-radius: 4px;
+  white-space: pre-line;
 }
 
 /* Busy-Zustand (OMR, PDF-Export): Spinner + Fortschrittsbalken + Wartecursor.
