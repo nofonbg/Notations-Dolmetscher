@@ -15,7 +15,7 @@ import { parseScoreInfo, msczToMelody, readMscx } from './mscz.js';
 import { readMusicXml, musicXmlToMelody, parseMusicXmlInfo, distributeBars, pagesToRawScore } from './musicxml.js?v=60';
 // Zweite Stimme: zwei Roh-Stimmen → Zeit-Modus-Melodie mit gemeinsamem
 // Versatz (Merge aus demselben OMR-/MusicXML-Ergebnis, Phase 1).
-import { mergeVoices, onsetSignature, matchPagesByGrid, matchDocPages, cutEventsAt } from './merge.js?v=66';
+import { mergeVoices, onsetSignature, matchPagesByGrid, matchDocPages, cutEventsAt } from './merge.js?v=67';
 import { abcToMelody, clefDisplayName } from './abc.js?v=50';
 // Boomwhacker-Ziel (Phase 3): farbiges Notensystem aus der Melodie
 import { renderBoomwhackerNotensatz, taktAusZeitart } from './boomwhacker-notensatz.js?v=13';
@@ -130,6 +130,11 @@ const state = {
   // die Struktur-Infos (Parts/Namen/Noten je Part) für die Part-Wahl im
   // Dialog „Stimmen, Kanäle & Takte". Phase 2 erweitert das auf fremde
   // Quellen (MIDI/MuseScore/ABC/…); dann wird hier ein Objekt folgen.
+  // 1. Stimme (OMR/MusicXML): Part-Nummer (1-basiert) der gewählten Stimme –
+  // Audiveris legt jeden Stab des Notenbilds als EIGENEN Part an, daher ist
+  // die Stimm-Wahl nach dem OMR eine Part-Wahl. Die Struktur-Infos (Parts/
+  // Namen/Noten je Part) für die Wahl im Dialog cached voice2Info mit.
+  voice1Part: 1,
   voice2Part: null,
   voice2Info: null,
   // Zweite Stimme aus anderer Seite (Phase 2a): Seiten-Indizes (0-basiert,
@@ -147,6 +152,8 @@ const state = {
   voice2Doc: null,
   voice2DocSel: [],
   shiftOverride: null, // manuelle Versatz-Wahl (Halbtöne); null = automatisch bester
+  prevTwoVoices: false, // letztes Ergebnis war zweistimmig → Transition erkennen
+  shiftResetNote: null, // Hinweis: manuelle Wahl beim Übergang ein-/zweistimmig verworfen
   profile: DEFAULT_PROFILE, // Harfen-Profile: Saitenumfang + Layout (hoch/quer)
   paperSize: 'a4', // Papierformat-Wahl (a4/a3); Solo 37 erzwingt a3
   lastGood: null, // letztes gutes Blatt (Melodie+Info) – kommt bei fehl-
@@ -351,6 +358,42 @@ function reconvertWithShift() {
  * Gruppe leer bleibt (Gruppen bleiben im Dialog immer sichtbar).
  */
 function syncVoice2Controls() {
+  // 1. Stimme (OMR/MusicXML): die erkannten Parts mit Noten als Stimm-Wahl
+  // anbieten (Audiveris legt jeden Stab als eigenen Part an). voice2Info
+  // cached die Struktur-Infos (Parts/Namen/Noten je Part) – die Wahl gilt
+  // für beide Stimm-Dropdowns. Ohne OMR-/MusicXML-Quelle erklärt ein Hinweis,
+  // warum die Gruppe leer bleibt (die Gruppe bleibt immer sichtbar).
+  const sel1 = $('#omrVoice');
+  const hint1 = $('#omrVoiceHint');
+  sel1.innerHTML = '';
+  const info1 = state.voice2Info;
+  if (info1) {
+    const usable = [];
+    for (let i = 1; i <= info1.parts; i++) {
+      if ((info1.notesPerPart || [])[i - 1] > 0) usable.push(i);
+    }
+    for (const i of usable) {
+      const opt = document.createElement('option');
+      opt.value = String(i);
+      const nm = (info1.partNames || [])[i - 1];
+      opt.textContent = `Stimme ${i}${nm ? ` („${nm}“)` : ''}`
+        + ` (${info1.notesPerPart[i - 1]} Töne)`;
+      sel1.appendChild(opt);
+    }
+    // Wahl halten, solange es sie gibt; sonst die erste Stimmwahl
+    if (!usable.includes(state.voice1Part)) state.voice1Part = usable[0] || 1;
+    sel1.value = String(state.voice1Part);
+    sel1.disabled = usable.length < 2;
+    hint1.textContent = usable.length >= 2
+      ? 'Mehrere Stimmen erkannt – hier die Stimme für das Blatt wählen '
+        + '(nachträglich änderbar).'
+      : 'Nur eine Stimme erkannt – keine Wahl möglich.';
+  } else {
+    sel1.innerHTML = '<option value="" disabled>–</option>';
+    sel1.disabled = true;
+    hint1.textContent = 'Die Stimm-Wahl gilt für OMR-Erkennung und '
+      + 'MusicXML-Dateien (.mxl/.musicxml, Bild/PDF).';
+  }
   const sel = $('#voice2Part');
   const hint = $('#voice2Hint');
   sel.innerHTML = '';
@@ -491,6 +534,10 @@ function syncVoice2Controls() {
  *   über merge.js matchDocPages; Versatz 0 (gleiches Raster = gleicher
  *   Beginn). Ohne Gegen-Raster bleibt die Dokument-Seite unzugeordnet
  *   (Warning – das Haupt-Blatt verliert keinen Ton).
+ *
+ * Die 1. Stimme läuft über den gewählten Part (state.voice1Part – Wahl im
+ * Dialog; Audiveris legt jeden Stab als eigenen Part an). Die Wahl wird
+ * hier validaroten; Seiten ohne den Part laufen mit Part 1 weiter (Warning).
  */
 function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice2Part = null, voice2Pages = null, voice2DocSel = null) {
   const prof = currentProfile();
@@ -498,6 +545,20 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
   for (const info0 of infos) {
     if (!info0.parts) throw new Error('MusicXML ohne Parts');
   }
+  // 1. Stimme: gewählten Part validaroten (muss existieren und Noten haben –
+  // leere Parts, z. B. Piano-Platzhalter, sind keine Stimm-Wahl). OMR liefert
+  // seitenweise unterschiedliche Part-Strukturen: eine Seite, die den gewählten
+  // Part nicht kennt, läuft mit Part 1 weiter (mit Warning) statt das ganze
+  // Blatt abbrechen zu lassen.
+  const firstInfo = infos[0];
+  const hasPart = (i, n) => n >= 1 && n <= i.parts
+    && (i.notesPerPart || [])[n - 1] > 0;
+  if (!hasPart(firstInfo, state.voice1Part)) state.voice1Part = 1;
+  const omrPart = state.voice1Part;
+  const pageMainPart = (k) => {
+    if (hasPart(infos[k], omrPart)) return omrPart;
+    return 1;
+  };
   // Zweite Stimme: die Wahl muss zum Ergebnis passen (Part existiert und
   // hat Noten) – sonst gilt sie als nicht mehr vorhanden. Die Struktur-
   // Infos (Parts/Namen/Noten je Part) werden für die Part-Wahl im Dialog
@@ -596,6 +657,22 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
   // (alle Seiten laufen dann im Zeit-Modus – Zeit- und Sequenz-Modus
   // dürfen nicht gemischt werden, veeh.js wählt den Modus über isTime).
   const v2Active = !!voice2Part || match.pairs.length > 0 || docMatch.pairs.length > 0;
+  // Transposition-Reset beim Übergang ein- → zweistimmig: eine manuelle
+  // Versatz-Wahl wurde für die 1. Stimme ALLEIN optimiert (Dropdown-Mitte =
+  // ihr Auto-Versatz). Mit zweiter Stimme gilt ein GEMEINSAMER Versatz über
+  // beide Stimmen (die Harmonie bleibt erhalten) – die alte Wahl könnte die
+  // zweite Stimme aus dem Tonraum holen. Also: Wahl verwerfen und den
+  // automatisch besten gemeinsamen Versatz über beide Stimmen neu bestimmen.
+  if (v2Active && state.prevTwoVoices === false && state.shiftOverride !== null) {
+    state.shiftOverride = null;
+    state.prevTwoVoices = true;
+    state.shiftResetNote = '2. Stimme dazugekommen: manuelle Versatz-Wahl der '
+      + '1. Stimme zurückgesetzt – gemeinsamer Versatz über beide Stimmen '
+      + 'neu optimiert (Harmonie bleibt erhalten).';
+    runConversion(); // sofort neu konvertieren (mit automatischem Versatz)
+    return;
+  }
+  state.prevTwoVoices = v2Active;
   // Zuordnungstabelle für die Seiten-Schleife: Seiten-Index → Dokument-Seite.
   // Kollisionsfall: eine Seite, die schon eine 2a-Seiten-Wahl als Gegen-Seite
   // hat (pair.flow), kann hier nicht noch eine zweite Stimme gebrauchen –
@@ -630,6 +707,10 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
       warnings.push(`Seite „${p.name}”: keine Takte (durch Takte-Feld ausgeschlossen).`);
       continue;
     }
+    if (omrPart > 1 && pageMainPart(k) !== omrPart) {
+      warnings.push(`Seite „${p.name}”: Stimme ${omrPart} nicht erkannt – `
+        + 'läuft als 1. Stimme (Part 1) weiter.');
+    }
     let m, info;
     let pageSpan = 0; // Länge dieser Seite in Schlägen (für den Seitenversatz)
     // Gegen-Stimme für diese Seite: zugeordnete externe Seite (Paar, 2a),
@@ -652,7 +733,7 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
       // gleiche Takt-Begrenzung – gleiches Raster ist die Voraussetzung für
       // das Paar) und mit EINEM gemeinsamen Versatz in den Harfen-Umfang
       // legen (Zeit-Modus: t + voice 0|1).
-      const ra = musicXmlToMelody(p.musicxml, { part: 1, bars, firstBar: 1, raw: true });
+      const ra = musicXmlToMelody(p.musicxml, { part: pageMainPart(k), bars, firstBar: 1, raw: true });
       const rv = musicXmlToMelody(pages[pair.v2].musicxml, { part: 1, bars, firstBar: 1, raw: true });
       const merged = mergeVoices(
         ra.score.voices[0].events, rv.score.voices[0].events,
@@ -672,7 +753,7 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
       // volle Raster ist die Voraussetzung für das Paar) und mit EINEM
       // gemeinsamen Versatz in den Harfen-Umfang legen (Zeit-Modus:
       // t + voice 0|1). Versatz 0: gleiches Raster = gleicher Beginn.
-      const ra = musicXmlToMelody(p.musicxml, { part: 1, bars, firstBar: 1, raw: true });
+      const ra = musicXmlToMelody(p.musicxml, { part: pageMainPart(k), bars, firstBar: 1, raw: true });
       const dp = state.voice2Doc.pages[docPair];
       // Zweit-Stimme als Roh-Events: auf die Taktgrenzen der Haupt-Seite
       // schneiden (endBeat = bars. Taktende); MusicXML-Seiten werden wie
@@ -699,7 +780,7 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
       // Zweite Stimme: beide Parts roh parsen und mit EINEM gemeinsamen
       // Versatz in den Harfen-Umfang legen (Zeit-Modus: t + voice 0|1).
       // Gleiches Ergebnis → identisches Raster → kein Zeitversatz.
-      const ra = musicXmlToMelody(p.musicxml, { part: 1, bars, firstBar: 1, raw: true });
+      const ra = musicXmlToMelody(p.musicxml, { part: pageMainPart(k), bars, firstBar: 1, raw: true });
       const rb = musicXmlToMelody(p.musicxml, { part: voice2Part, bars, firstBar: 1, raw: true });
       const merged = mergeVoices(
         ra.score.voices[0].events, rb.score.voices[0].events,
@@ -722,7 +803,7 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
       // darf Zeit- und Sequenz-Modus nicht mischen – veeh.js wählt den Modus
       // über melody.some(isTime), und gemischte Einträge würden die
       // Zeitachse durcheinanderbringen.
-      const ra = musicXmlToMelody(p.musicxml, { part: 1, bars, firstBar: 1, raw: true });
+      const ra = musicXmlToMelody(p.musicxml, { part: pageMainPart(k), bars, firstBar: 1, raw: true });
       const merged = mergeVoices(ra.score.voices[0].events, [],
         { shift, min: prof.min, max: prof.max });
       m = merged.melody.map((ev) => ({ ...ev, t: ev.t + pageBeatOffset }));
@@ -739,7 +820,7 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
       // hat aber kein Paar: läuft trotzdem als Zeit-Modus mit leerer zweiter
       // Stimme weiter – Modus-Mischung wäre falsch (siehe oben). Keine
       // Warning: erwarteter Fall (nicht jede Seite hat ein Gegenstück).
-      const ra = musicXmlToMelody(p.musicxml, { part: 1, bars, firstBar: 1, raw: true });
+      const ra = musicXmlToMelody(p.musicxml, { part: pageMainPart(k), bars, firstBar: 1, raw: true });
       const merged = mergeVoices(ra.score.voices[0].events, [],
         { shift, min: prof.min, max: prof.max });
       m = merged.melody.map((ev) => ({ ...ev, t: ev.t + pageBeatOffset }));
@@ -753,7 +834,7 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
     } else {
       ({ melody: m, info } = musicXmlToMelody(
         p.musicxml, {
-          part: 1, bars, firstBar: 1, beatsPerBar: 4, shift,
+          part: pageMainPart(k), bars, firstBar: 1, beatsPerBar: 4, shift,
           min: prof.min, max: prof.max, // Umfang des aktiven Harfen-Profils
         }));
     }
@@ -799,6 +880,11 @@ function applyOmrPages(pages, sourceLabel, barsTotal = null, shift = null, voice
   barsInput.value = String(barsTotal === null ? Math.min(detected, maxBars) : barsTotal);
 
   state.melody = melody;
+  // Hinweis aus dem Transpositions-Reset (ein- → zweistimmig) mit ausgeben
+  if (state.shiftResetNote) {
+    warnings.push(state.shiftResetNote);
+    state.shiftResetNote = null;
+  }
   state.warnings = warnings;
   state.info = {
     note: sourceLabel,
@@ -884,6 +970,8 @@ function restoreLastGood(errorMessage) {
   state.info = g.info;
   state.warnings = g.warnings;
   state.sourceIsDemo = !!g.sourceIsDemo; // Ameisen-Zustand zurückholen
+  // Stimm-Wahl der 1. Stimme zurückholen (zurück zum guten Blatt)
+  state.voice1Part = g.voice1Part || 1;
   // Zweite Stimme zurückholen (das gute Blatt kann gemergt sein)
   state.voice2Part = g.voice2Part || null;
   state.voice2Info = g.voice2Info || null;
@@ -1040,16 +1128,47 @@ async function loadVoice2Doc(file) {
       setInfo(`Zweite Stimme: ${err.message}`, true);
     }
   };
+  const isOmr = kind === 'pdf' || kind === 'image';
+  // OMR über Audiveris dauert je nach Seite/Zahl der Seiten schnell eine
+  // Minute oder länger. Der Busy-Balken liegt HINTER dem offenen Dialog
+  // (Backdrop überdeckt ihn) – der Hinweis muss deshalb INS den Dialog,
+  // sonst sieht man nur den Wartecursor.
+  const docInfo = $('#voice2DocInfo');
+  const pick = $('#voice2DocPick');
+  const progress = $('#voice2DocProgress');
+  let omrTimer = null;
+  const startedAt = Date.now();
+  if (isOmr) {
+    pick.disabled = true; // kein zweiter Lade-Vorgang, solange OMR läuft
+    progress.hidden = false; // Spinner + indeterminate Balken im Dialog
+    docInfo.classList.add('omr-status'); // Text farbig hervorheben
+    const tick = () => {
+      const s = Math.round((Date.now() - startedAt) / 1000);
+      docInfo.textContent = `OMR läuft – Audiveris erkennt „${file.name}“ `
+        + `(${s} s) … das kann eine Weile dauern, bitte warten.`;
+    };
+    tick();
+    omrTimer = setInterval(tick, 1000);
+  }
   setBusy(true, (kind === 'pdf' || kind === 'image')
     ? '2. Dokument: OMR läuft…' : '2. Dokument: wird gelesen…');
   try {
     const pages = await voice2DocPages(file, buf);
     state.voice2Doc = { pages, fileName: file.name };
     state.voice2DocSel = pages.map((_, d) => d); // alle Seiten vorgewählt
-    accept();
+    accept(); // syncVoice2Controls überschreibt den OMR-Hinweis (Erfolg)
   } catch (err) {
     setInfo(`2. Dokument: ${err.message}`, true);
+    // Ursache auch IM Dialog zeigen (die Info-Zeile liegt hinter ihm)
+    if (isOmr) {
+      docInfo.textContent = `2. Dokument: ${err.message}`;
+      docInfo.classList.remove('omr-status'); // Fehler = keine „läuft“-Färbung
+    }
   } finally {
+    if (omrTimer) clearInterval(omrTimer);
+    pick.disabled = false;
+    progress.hidden = true;
+    docInfo.classList.remove('omr-status');
     setBusy(false);
   }
 }
@@ -1733,6 +1852,7 @@ function applyNotationEdit() {
     state.voice2Part = null;
     state.voice2Pages = [];
     state.voice2DocSel = []; // Dokument bleibt geladen, Wahl ist zurückgesetzt
+    state.prevTwoVoices = false; // Ergebnis ist jetzt einstimmig
     syncVoice2Controls();
     setupVoiceControls(info);
     setupShiftControls(info);
@@ -1935,6 +2055,7 @@ async function buildExportScore() {
     // gemergtem Zwei-Stimmen-Blatt (Notationstext-Editor in der Vorschau).
     return pagesToRawScore(pages, {
       barsTotal: Math.max(1, Number($('#omrBars').value) || 1),
+      voice1Part: state.voice1Part,
       voice2Part: state.voice2Part,
       v2Sel: state.voice2Pages,
       docPages: state.voice2Doc ? state.voice2Doc.pages : null,
@@ -2246,6 +2367,7 @@ async function loadFile(file) {
       sourceIsDemo: state.sourceIsDemo, // Ameisen-Zustand mitretten
       // Zweite Stimme gehört zum guten Blatt: ein fehlgeschlagener Lade-/
       // OMR-Versuch darf einen aktiven Merge nicht kosten.
+      voice1Part: state.voice1Part,
       voice2Part: state.voice2Part, voice2Info: state.voice2Info,
       voice2Pages: state.voice2Pages.slice(),
       voice2Doc: state.voice2Doc, voice2DocSel: state.voice2DocSel.slice(),
@@ -2265,6 +2387,8 @@ async function loadFile(file) {
   state.overlays = []; // Blatt-Bearbeitung: neue Seiten → Overlays verwerfen
   resetSheetEdit();
   state.shiftOverride = null; // Versatz-Wahl pro Quelle neu fällen
+  state.prevTwoVoices = false; // Transitions-Erkennung zurücksetzen
+  state.shiftResetNote = null;
   // Notationstexte der alten Quelle verwerfen: das Textfeld (bei Text-Zielen)
   // erzeugt beim nächsten Anwahl-Wechsel frisch aus der neuen Quelle.
   state.editTexts = {};
@@ -2274,6 +2398,7 @@ async function loadFile(file) {
   state.omrSourceLabel = '';
   // Zweite Stimme pro Quelle neu wählen (Part-Wahl und Seiten-Wahl gibt es
   // nur bei OMR-/MusicXML-Quellen; die Gruppe erklärt das per Hinweis).
+  state.voice1Part = 1; // Stimm-Wahl (1. Stimme) pro Quelle neu wählen
   state.voice2Part = null;
   state.voice2Info = null;
   state.voice2Pages = [];
@@ -3098,6 +3223,18 @@ function init() {
   };
   $('#cutFirstBar').addEventListener('change', cutApply);
   $('#cutBars').addEventListener('change', cutApply);
+
+  // 1. Stimme (OMR/MusicXML): den gewählten Part sofort neu anwenden – wie
+  // alle anderen Gruppen bleibt der Dialog offen, während die Vorschau im
+  // Hintergrund neu rechnet.
+  $('#omrVoice').addEventListener('change', () => {
+    state.voice1Part = Number($('#omrVoice').value) || 1;
+    try {
+      runConversion();
+    } catch (err) {
+      setInfo(`1. Stimme: ${err.message}`, true);
+    }
+  });
 
   // Zweite Stimme aus demselben OMR-/MusicXML-Ergebnis (Part-Wahl): wirkt
   // sofort – wie alle anderen Gruppen bleibt der Dialog offen, während die

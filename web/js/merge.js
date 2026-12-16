@@ -27,19 +27,20 @@ import { fitPitchesToRange, midiPitchToVeeh, midiNoteName } from './midi.js';
  *   offsetBeats: Zeitversatz von Stimme 2 gegenüber Stimme 1 (Schläge);
  *     wird auf ihre Onsets addiert (0 = Anfang bündig – bei gleicher Quelle
  *     wie OMR/MusicXML identisches Raster).
- *   shift: manueller Versatz (Halbtöne) wie bei fitPitchesToRange;
- *     null = automatisch je eigener bester Versatz: Stimme 1 wird in den
- *     Harfen-Umfang eingepasst (sie führt), Stimme 2 wird anschließend
- *     dazu transponiert – soweit im Tonraum möglich (Töne, die immer noch
- *     nicht passen, werden PAUSE). Ein manueller Versatz gilt für beide
- *     Stimmen gleich.
+ *   shift: Versatz (Halbtöne), der BEIDE Stimmen gemeinsam gilt – der
+ *     Tonabstand zwischen den Stimmen (die Harmonie) bleibt in jedem Fall erhalten.
+ *     null = automatisch bester GEMEINSAMER Versatz über den
+ *     Vereinigungs-Umfang beider Stimmen (Oktav-Lösung bevorzugt, danach
+ *     möglichst wenige Lücken). Töne, die auch dadurch nicht in den
+ *     Tonraum passen, werden PAUSE. Manueller Versatz (Dropdown): gilt
+ *     1:1 für beide Stimmen.
  *   min/max: Grenztöne des Harfen-Umfangs (Standard: g–g'').
  *
  * @returns {{ melody: object[], info: object }}
  *   melody: { note, beats, lyric, t, voice, outOfRange } – sortiert nach
  *     (t, voice); note = Veeh-Name oder 'PAUSE' (außerhalb des Umfangs).
  *   info: transposed (gesamt), transposed1/transposed2 (je Stimme),
- *     octaveShift/autoShift (Fit von Stimme 1 – sie gibt den Versatz vor),
+ *     octaveShift/autoShift (gemeinsamer Fit über beide Stimmen),
  *     range (Vereinigung der Roh-Töne = Original-Tonlage), outOfRange,
  *     totalBeats (Spanne bis zum letzten Onset+Dauer beider Stimmen),
  *     twoVoices = true.
@@ -51,17 +52,21 @@ export function mergeVoices(aEvents, bEvents, opts = {}) {
   const combined = [];
   for (const ev of aEvents) combined.push({ ev, voice: 0 });
   for (const ev of bEvents) combined.push({ ev, voice: 1 });
-  // Je eigener Fit in den Harfen-Umfang (Nur echte Töne gehen in den Fit –
-  // Pausen haben keine Tonhöhe): Stimme 1 eingepasst, Stimme 2 dazu
-  // transponiert, soweit im Tonraum möglich. Ein gemeinsamer Fit würde der
-  // tiefen Stimme einen Versatz aufzwingen, der die führende Melodie aus
-  // dem Tonraum holt – je eigener Fit hält beide spielbar.
+  // EIN gemeinsamer Versatz über die Vereinigung beider Stimmen (Nur echte
+  // Töne gehen in den Fit – Pausen haben keine Tonhöhe): Der Tonabstand
+  // zwischen den Stimmen (die Harmonie) bleibt so immer erhalten –
+  // ein je eigener Fit könnte ihn verschieben (z. B. Oktav-Zwang der
+  // einen Stimme, während die andere liegen bleibt). Passt die Vereinigung
+  // nicht vollständig in den Tonraum, gewinnt der Versatz mit den wenigsten
+  // Lücken; der Rest wird PAUSE.
   const rawA = aEvents.filter((ev) => ev.midi !== null).map((ev) => ev.midi);
   const rawB = bEvents.filter((ev) => ev.midi !== null).map((ev) => ev.midi);
-  const fit1 = fitPitchesToRange(rawA, { shift, min, max });
-  const fit2 = fitPitchesToRange(rawB, { shift, min, max });
-  const out1 = new Set(fit1.out);
-  const out2 = new Set(fit2.out);
+  const fit = fitPitchesToRange(rawA.concat(rawB), { shift, min, max });
+  // Fit-Ergebnis zurück auf die beiden Stimmen verteilen (rawA zuerst)
+  const pitchesA = fit.pitches.slice(0, rawA.length);
+  const pitchesB = fit.pitches.slice(rawA.length);
+  const out1 = new Set(fit.out.filter((i) => i < rawA.length));
+  const out2 = new Set(fit.out.filter((i) => i >= rawA.length).map((i) => i - rawA.length));
 
   const melody = [];
   const outOfRange = [];
@@ -71,7 +76,7 @@ export function mergeVoices(aEvents, bEvents, opts = {}) {
     const ev = c.ev;
     if (ev.midi === null) continue; // Pause: Zeit vergeht ohne Note
     const pi = c.voice === 0 ? pa++ : pb++;
-    const p2 = (c.voice === 0 ? fit1 : fit2).pitches[pi];
+    const p2 = (c.voice === 0 ? pitchesA : pitchesB)[pi];
     const out = (c.voice === 0 ? out1 : out2).has(pi);
     if (p2 !== ev.midi) { if (c.voice === 0) t1 += 1; else t2 += 1; }
     if (out) {
@@ -94,8 +99,8 @@ export function mergeVoices(aEvents, bEvents, opts = {}) {
       transposed: t1 + t2,
       transposed1: t1,
       transposed2: t2,
-      octaveShift: fit1.shift,
-      autoShift: fit1.autoShift,
+      octaveShift: fit.shift,
+      autoShift: fit.autoShift,
       range: (rawA.length + rawB.length)
         ? [Math.min(...rawA, ...rawB), Math.max(...rawA, ...rawB)] : null,
       outOfRange,

@@ -445,6 +445,23 @@ body.busy label, body.busy #dropzone { cursor: wait; }
   100% { transform: translateX(340%); }
 }
 
+/* OMR-Fortschritt im Dialog „Stimmen, Kanäle & Takte" (2. Stimme):
+   Spinner + indeterminate Balken + farbig hervorgehobener Hinweis –
+   der Haupt-Busy-Balken liegt hinter dem Dialog-Backdrop. */
+.omr-progress {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  margin: .45rem 0 .15rem;
+}
+
+.omr-progress .progressbar { flex: 0 1 200px; }
+
+#voice2DocInfo.omr-status {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 /* Vorschau während OMR: Platzblatt („Vorschau") + Overlay mit Spinner –
    die Originaldatei wird bewusst nicht gezeigt (Urheberrecht) */
 .busy-preview { position: relative; }

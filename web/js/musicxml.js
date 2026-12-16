@@ -364,6 +364,7 @@ export function distributeBars(measureCounts, total) {
  *
  * Zweite Stimme (Roh – ohne Harfen-Umfang und Versatz, wie der Rest des
  * Dolmetschens):
+ *   - voice1Part: Part der 1. Stimme (Stimm-Wahl; Standard Part 1),
  *   - voice2Part: anderer Part derselben Seite (Phase 1),
  *   - v2Sel:      andere Seite desselben Ergebnisses (Phase 2a),
  *   - docPages/docSel: Seiten eines ZWEIT-DOKUMENTS (Phase 2b/2c;
@@ -375,7 +376,7 @@ export function distributeBars(measureCounts, total) {
  * dem Blatt (keine Merge = keine zweite Stimme im Export).
  */
 export function pagesToRawScore(pages, opts = {}) {
-  const { barsTotal = null, voice2Part = null, v2Sel = [],
+  const { barsTotal = null, voice1Part = 1, voice2Part = null, v2Sel = [],
     docPages = null, docSel = [] } = opts;
   // Part-Wahl wie in applyOmrPages validaroten: Part 1 ist die 1. Stimme,
   // ein Part < 2 wäre ein Duplikat – dann gilt die Wahl als nicht gesetzt.
@@ -388,6 +389,12 @@ export function pagesToRawScore(pages, opts = {}) {
   const rawEvents = (musicxml, bars, part = 1) => musicXmlToMelody(musicxml, {
     part, bars, firstBar: 1, raw: true,
   }).score.voices[0].events;
+  // 1. Stimme: der gewählte Part (Stimm-Wahl im Dialog). Eine Seite, die den
+  // Part nicht kennt (unterschiedliche Part-Strukturen je Seite), läuft mit
+  // Part 1 weiter – wie in applyOmrPages.
+  const v1Part = voice1Part >= 1 ? voice1Part : 1;
+  const mainPartFor = (k) => (v1Part <= infos[k].parts
+    && (infos[k].notesPerPart || [])[v1Part - 1] > 0) ? v1Part : 1;
   // Signatur je Seite (Part 1, mit derselben Takt-Begrenzung wie das Blatt)
   const grids = pages.map((p, k) => onsetSignature(rawEvents(p.musicxml, perPage[k])));
   let match = { pairs: [], flow: pages.map((_, i) => i) };
@@ -413,7 +420,7 @@ export function pagesToRawScore(pages, opts = {}) {
   for (const k of match.flow) {
     const bars = perPage[k];
     if (bars < 1) continue; // durch das Takte-Feld ausgeschlossen
-    const ra = musicXmlToMelody(pages[k].musicxml, { part: 1, bars, firstBar: 1, raw: true });
+    const ra = musicXmlToMelody(pages[k].musicxml, { part: mainPartFor(k), bars, firstBar: 1, raw: true });
     if (!meta) meta = ra.score.meta;
     const endBeat = ra.info.barBeats
       ? ra.info.barBeats[Math.min(bars, ra.info.barBeats.length - 1)]

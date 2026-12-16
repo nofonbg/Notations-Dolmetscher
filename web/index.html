@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Notations-Dolmetscher</title>
-  <link rel="stylesheet" href="css/style.css?v=51">
+  <link rel="stylesheet" href="css/style.css?v=52">
 </head>
 <body>
   <main>
@@ -213,6 +213,17 @@
         <div class="convert-col">
           <h4 class="col-title">1. Stimme – nach Dateityp</h4>
 
+          <section id="omrControls">
+            <span class="panel-title">OMR-Erkennung &amp; MusicXML (Bild, PDF, .mxl/.musicxml)</span>
+            <div class="voice-group">
+              <span class="voice-group-title">1. Stimme – erkannte Stimme wählen</span>
+              <label>Stimme:
+                <select id="omrVoice"></select>
+              </label>
+            </div>
+            <p class="hint" id="omrVoiceHint"></p>
+          </section>
+
           <section id="midiControls">
             <span class="panel-title">MIDI-Datei (.mid/.midi)</span>
             <div class="voice-group" id="midiHandGroup">
@@ -292,6 +303,13 @@
             <div id="voice2DocPagesBox" hidden>
               <div class="pgsel-list" id="voice2DocPageList"></div>
             </div>
+            <!-- OMR-Fortschritt während des Ladens der zweiten Stimme
+                 (Audiveris rechnet lange; der Busy-Balken liegt hinter
+                 dem Dialog-Backdrop) – wird von loadVoice2Doc eingeblendet -->
+            <div id="voice2DocProgress" class="omr-progress" hidden>
+              <span class="spinner" aria-hidden="true"></span>
+              <span class="progressbar" aria-hidden="true"><span class="progressbar-fill"></span></span>
+            </div>
             <span class="hint" id="voice2DocInfo"></span>
             <span class="hint">PDF/Bilder (per OMR-Helper), MusicXML (.musicxml/.mxl),
               MIDI, ABC, LilyPond oder MuseScore (.mscz/.mscx) – als zweite
@@ -339,6 +357,6 @@
 
   <!-- PDF-Export-Bibliothek (einzige Vendor-Datei, keine weiteren Abhängigkeiten) -->
   <script src="js/vendor/jspdf.umd.min.js"></script>
-  <script type="module" src="js/app.js?v=102"></script>
+  <script type="module" src="js/app.js?v=106"></script>
 </body>
 </html>
