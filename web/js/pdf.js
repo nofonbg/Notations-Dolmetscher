@@ -88,14 +88,15 @@ export async function buildScreenPdf(svgs, raster = rasterizeSvg, opts = {}) {
   //freiem Seitenverhältnis (Boomwhacker-Notensatz: eine Seite, genau die
   //Höhe des Systems). Ohne pageMm: DIN-Seite, Bildhöhe begrenzt.
   const pageMm = opts.pageMm || null;
-  // jsPDF liest ein format-Array immer in POINTS (unit:'mm' wird ignoriert) –
-  // mm nach pt umrechnen, sonst wird die Seite 2.83× zu klein und das Bild
-  // abgeschnitten.
+  // jsPDF 2.5.2 liest ein format-Array in der Dokument-Einheit (unit:'mm'
+  //gilt also für das Array) – verifiziert per pdfinfo: [297, 254] ergibt
+  //eine 297×254-mm-Seite; eine mm→pt-Umrechnung würde die Seite 2.83×
+  //übergrößig machen (das Bild säße dann links-oben in einer Riesen-Seite).
   const doc = pageMm
     ? new lib.jsPDF({
       orientation: pageMm[0] > pageMm[1] ? 'landscape' : 'portrait',
       unit: 'mm',
-      format: [pageMm[0] * 72 / 25.4, pageMm[1] * 72 / 25.4],
+      format: [pageMm[0], pageMm[1]],
     })
     : new lib.jsPDF({
       orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: pageSize,

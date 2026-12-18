@@ -1948,7 +1948,7 @@ async function saveSheetPdf() {
   }
   setBusy(true, 'PDF wird erstellt…');
   try {
-    const { buildScreenPdf } = await import('./pdf.js?v=2');
+    const { buildScreenPdf } = await import('./pdf.js?v=3');
     const doc = await buildScreenPdf(svgs, undefined,
       pageMm ? { pageMm }
         : { orientation: profile.orientation, pageSize: profile.pageSize });
